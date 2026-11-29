@@ -2,7 +2,7 @@
 "use strict";
 
 // Must match clipper/__init__.py (a test checks this).
-const APP_VERSION = "0.3.0-dev.2";
+const APP_VERSION = "0.3.0-dev.3";
 const RESTART_HELP = "In the Codespaces terminal press Ctrl+C, then run: bash scripts/start.sh";
 
 const app = document.getElementById("app");

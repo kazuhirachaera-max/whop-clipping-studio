@@ -34,6 +34,9 @@ Campaigns (each one fully independent; see campaigns.py):
     PUT    /api/campaigns/<cid>/brief-file?filename=…   raw file bytes
     GET    /api/campaigns/<cid>/brief-file
     DELETE /api/campaigns/<cid>/brief-file
+    PUT    /api/campaigns/<cid>/logos?filename=…        raw PNG/JPG/WEBP bytes (SVG refused)
+    GET    /api/campaigns/<cid>/logos/<lid>
+    DELETE /api/campaigns/<cid>/logos/<lid>
     POST   /api/campaigns/<cid>/brief/suggestions       rule suggestions (nothing is applied)
     POST   /api/campaigns/<cid>/rules/apply             {section, field, op, value} one accepted change
     GET    /api/campaigns-trash               Recently deleted
@@ -107,6 +110,9 @@ ROUTES = [
     ("PUT", r"/api/campaigns/(\w+)/brief-file", "put_campaign_brief"),
     ("GET", r"/api/campaigns/(\w+)/brief-file", "get_campaign_brief"),
     ("DELETE", r"/api/campaigns/(\w+)/brief-file", "delete_campaign_brief"),
+    ("PUT", r"/api/campaigns/(\w+)/logos", "add_logo"),
+    ("GET", r"/api/campaigns/(\w+)/logos/(\w+)", "get_logo"),
+    ("DELETE", r"/api/campaigns/(\w+)/logos/(\w+)", "delete_logo"),
     ("POST", r"/api/campaigns/(\w+)/brief/suggestions", "brief_suggestions"),
     ("POST", r"/api/campaigns/(\w+)/rules/apply", "apply_rule"),
     ("GET", r"/api/campaigns-trash", "list_trash"),
@@ -470,6 +476,25 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_delete_campaign_brief(self, cid):
         self.campaigns.remove_brief_file(cid)
+        self._json(self._campaign(cid))
+
+    def h_add_logo(self, cid):
+        length = self._content_length()
+        if length > self.campaigns.config.logo_max_bytes:
+            self.close_connection = True  # don't read a huge body we will refuse anyway
+            raise StoreError(413, "Logos can be up to "
+                             f"{self.campaigns.config.logo_max_bytes // (1024 * 1024)} MB.")
+        self._unread = length
+        filename = self.query.get("filename", [""])[0]
+        self.campaigns.add_logo(cid, filename, self._counting_reader(), length)
+        self._json(self._campaign(cid), 201)
+
+    def h_get_logo(self, cid, lid):
+        path, mime = self.campaigns.logo_file(cid, lid)
+        self._send_file(path, mime, allow_range=False, user_file=True)
+
+    def h_delete_logo(self, cid, lid):
+        self.campaigns.remove_logo(cid, lid)
         self._json(self._campaign(cid))
 
     def h_brief_suggestions(self, cid):

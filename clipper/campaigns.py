@@ -85,9 +85,93 @@ def empty_rules() -> dict:
 
 
 def empty_logo_settings() -> dict:
+    """Where and when the campaign logo goes. Used by the future rendering phase.
+
+    position: a corner, or "custom" with x_pct/y_pct = the logo's CENTRE as % of the frame.
+    width_pct: logo width as % of the frame width. margin_pct: gap from the edges (% of width).
+    timing.mode: always | first (first `seconds`) | last (last `seconds`) | range (start_s–end_s).
+    """
     return {"logo_id": None, "position": "top_right", "x_pct": None, "y_pct": None,
             "width_pct": 15, "opacity_pct": 100, "margin_pct": 3,
-            "timing": {"mode": "always", "start_s": None, "end_s": None}}
+            "timing": {"mode": "always", "seconds": None, "start_s": None, "end_s": None}}
+
+
+LOGO_POSITIONS = ("top_left", "top_right", "bottom_left", "bottom_right", "custom")
+LOGO_TIMING_MODES = ("always", "first", "last", "range")
+LOGO_FORMATS = {"png": (".png", "image/png"), "jpeg": (".jpg", "image/jpeg"),
+                "webp": (".webp", "image/webp")}
+LOGO_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_LOGOS = 20
+
+
+def _num(value, lo, hi, where, required=False):
+    if value is None:
+        if required:
+            _bad(where, "is needed")
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        _bad(where, "must be a number")
+    if not lo <= value <= hi:
+        _bad(where, f"must be between {lo:g} and {hi:g}")
+    return round(float(value), 2)
+
+
+def validate_logo_settings(value, logo_ids) -> dict:
+    if not isinstance(value, dict):
+        _bad("logo_settings", "must be a group of settings")
+    allowed = set(empty_logo_settings())
+    unknown = sorted(set(value) - allowed)
+    if unknown:
+        _bad(f"logo_settings.{unknown[0]}", "unknown setting")
+    out = empty_logo_settings()
+    out.update({k: v for k, v in value.items() if k != "timing"})
+    if out["logo_id"] is not None and out["logo_id"] not in logo_ids:
+        _bad("logo_settings.logo_id", "choose one of this campaign's uploaded logos")
+    if out["position"] not in LOGO_POSITIONS:
+        _bad("logo_settings.position", "must be a corner or custom")
+    custom = out["position"] == "custom"
+    out["x_pct"] = _num(out["x_pct"], 0, 100, "logo_settings.x_pct", required=custom)
+    out["y_pct"] = _num(out["y_pct"], 0, 100, "logo_settings.y_pct", required=custom)
+    out["width_pct"] = _num(out["width_pct"], 3, 50, "logo_settings.width_pct", required=True)
+    out["opacity_pct"] = _num(out["opacity_pct"], 10, 100, "logo_settings.opacity_pct", required=True)
+    out["margin_pct"] = _num(out["margin_pct"], 0, 20, "logo_settings.margin_pct", required=True)
+    timing = value.get("timing", {}) or {}
+    if not isinstance(timing, dict):
+        _bad("logo_settings.timing", "must be a group of settings")
+    unknown = sorted(set(timing) - {"mode", "seconds", "start_s", "end_s"})
+    if unknown:
+        _bad(f"logo_settings.timing.{unknown[0]}", "unknown setting")
+    mode = timing.get("mode", "always")
+    if mode not in LOGO_TIMING_MODES:
+        _bad("logo_settings.timing.mode", "must be always, first, last or range")
+    t = {"mode": mode,
+         "seconds": _num(timing.get("seconds"), 0.5, 600, "logo_settings.timing.seconds",
+                         required=mode in ("first", "last")),
+         "start_s": _num(timing.get("start_s"), 0, 3600, "logo_settings.timing.start_s",
+                         required=mode == "range"),
+         "end_s": _num(timing.get("end_s"), 0, 3600, "logo_settings.timing.end_s",
+                       required=mode == "range")}
+    if mode == "range" and t["end_s"] <= t["start_s"]:
+        _bad("logo_settings.timing.end_s", "must be after the start time")
+    out["timing"] = t
+    return out
+
+
+def logo_settings_problems(c: dict) -> list[str]:
+    """Why the logo setup is incomplete (empty list = complete). Used by compliance checks."""
+    logos = c.get("logos") or []
+    if not logos:
+        return ["No logo has been uploaded."]
+    settings = c.get("logo_settings") or {}
+    if not settings.get("logo_id"):
+        return ["No logo is selected for use in clips."]
+    if settings["logo_id"] not in {l["id"] for l in logos}:
+        return ["The selected logo is missing. Choose another one."]
+    try:
+        validate_logo_settings(settings, {l["id"] for l in logos})
+    except StoreError as e:
+        return [f"Logo settings are incomplete: {e.message}"]
+    return []
 
 
 def empty_campaign(cid: str, now: float) -> dict:
@@ -328,7 +412,7 @@ def _validate_source(raw) -> dict:
 
 
 TOP_LEVEL_EDITABLE = {"name", "category", "topic", "creator", "status", "brief", "guidelines",
-                      "rules", "unclear"}
+                      "rules", "unclear", "logo_settings"}
 
 
 # ------------------------------------------------------------------ store
@@ -432,6 +516,9 @@ class CampaignStore:
                 _bad("rules", "must be a group of rule sections")
             for section, value in rules.items():
                 c["rules"][section] = validate_rule_section(section, value)
+        if "logo_settings" in fields:
+            c["logo_settings"] = validate_logo_settings(
+                fields["logo_settings"], {l["id"] for l in c.get("logos", [])})
 
     def create(self, fields: dict) -> dict:
         if not isinstance(fields, dict):
@@ -549,6 +636,80 @@ class CampaignStore:
             else:
                 target[last] = value
             c["rules"][section] = validate_rule_section(section, data)
+            self._save(c)
+        return self.get(cid)
+
+    # logos ----------------------------------------------------------------
+    def add_logo(self, cid: str, filename: str, reader, length: int) -> dict:
+        from .images import ImageError, inspect_image
+        name = os.path.basename(str(filename or "")).strip()[:150] or "logo"
+        ext = Path(name).suffix.lower()
+        if ext == ".svg":
+            raise StoreError(415, "SVG files can't be used as logos, for safety. Use a PNG "
+                                  "(ideally with a transparent background), JPG or WEBP.")
+        if ext not in LOGO_EXTENSIONS:
+            raise StoreError(415, "Logos must be PNG, JPG or WEBP images.")
+        if length <= 0:
+            raise StoreError(400, "The file is empty.")
+        if length > self.config.logo_max_bytes:
+            raise StoreError(413, f"Logos can be up to {self.config.logo_max_bytes // (1024 * 1024)} MB.")
+        c = self._load(cid)
+        if len(c.get("logos", [])) >= MAX_LOGOS:
+            raise StoreError(400, f"A campaign can have at most {MAX_LOGOS} logos. Remove one first.")
+        data = bytearray()
+        while len(data) < length:
+            block = reader.read(min(1024 * 1024, length - len(data)))
+            if not block:
+                break
+            data += block
+        if len(data) != length:
+            raise StoreError(400, "The upload was cut off. Please try again.")
+        try:
+            info = inspect_image(bytes(data))
+        except ImageError as e:
+            raise StoreError(422, str(e))
+        stored_ext, mime = LOGO_FORMATS[info["format"]]
+        lid = _new_id()
+        with self._lock:
+            c = self._load(cid)
+            folder = safe_child(self._folder(cid), "logos")
+            folder.mkdir(exist_ok=True)
+            stored = f"{lid}{stored_ext}"
+            tmp = safe_child(folder, f".{lid}.tmp")
+            tmp.write_bytes(bytes(data))
+            os.replace(tmp, safe_child(folder, stored))
+            c.setdefault("logos", []).append({
+                "id": lid, "original_name": name, "stored_name": stored, "mime": mime,
+                "width": info["width"], "height": info["height"], "has_alpha": info["has_alpha"],
+                "size": len(data), "uploaded_at": _now()})
+            if not c["logo_settings"].get("logo_id"):
+                c["logo_settings"]["logo_id"] = lid  # the first logo becomes the active one
+            self._save(c)
+        return self.get(cid)
+
+    def _logo(self, c: dict, lid: str) -> dict:
+        if not valid_id(lid):
+            raise StoreError(404, "Logo not found.")
+        for logo in c.get("logos", []):
+            if logo["id"] == lid:
+                return logo
+        raise StoreError(404, "Logo not found.")
+
+    def logo_file(self, cid: str, lid: str) -> tuple[Path, str]:
+        logo = self._logo(self._load(cid), lid)
+        path = safe_child(self._folder(cid), "logos", logo["stored_name"])
+        if not path.exists():
+            raise StoreError(404, "The logo file is missing on disk.")
+        return path, logo["mime"]
+
+    def remove_logo(self, cid: str, lid: str) -> dict:
+        with self._lock:
+            c = self._load(cid)
+            logo = self._logo(c, lid)
+            safe_child(self._folder(cid), "logos", logo["stored_name"]).unlink(missing_ok=True)
+            c["logos"] = [l for l in c["logos"] if l["id"] != lid]
+            if c["logo_settings"].get("logo_id") == lid:
+                c["logo_settings"]["logo_id"] = c["logos"][0]["id"] if c["logos"] else None
             self._save(c)
         return self.get(cid)
 

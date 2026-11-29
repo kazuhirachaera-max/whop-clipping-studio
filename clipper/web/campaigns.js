@@ -58,7 +58,7 @@ const RULE_GROUPS = [
     { k: "style", t: "textarea", label: "Caption style" },
     { k: "unique_caption_required", t: "tri", label: "Captions must be your own (no copying or rewording)" },
   ] },
-  { key: "branding", title: "Branding", note: "Logo upload and placement are added in the next step.", fields: [
+  { key: "branding", title: "Branding", note: "Upload and place the campaign logo in the Logo & branding section.", fields: [
     { k: "logo_required", t: "tri", label: "Campaign logo required in clips" },
     { k: "prohibited_logos", t: "list", label: "Prohibited external logos", ph: "e.g. a sponsor name" },
     { k: "prohibited_logo_severity", t: "select", label: "If a prohibited logo is found", options: [
@@ -237,6 +237,7 @@ function renderCampaign(c, keepScroll = false) {
     ${sec("sources", "Content sources", sourcesHtml(c), { open: isOpen("sources"), badge: String(c.sources.length) })}
     ${sec("brief", "Campaign brief", briefHtml(c), { open: isOpen("brief"), badge: c.brief.text || c.brief.file ? "added" : "empty", badgeClass: c.brief.text || c.brief.file ? "ok" : "warn" })}
     ${sec("rules", "Rules", rulesHtml(c, open), { open: isOpen("rules"), badge: `${ruleCount} set` })}
+    ${sec("logo", "Logo & branding", logoHtml(c), { open: isOpen("logo"), badge: logoBadge(c).text, badgeClass: logoBadge(c).cls })}
     ${sec("guidelines", "Guidelines", guidelinesHtml(c), { open: isOpen("guidelines") })}
     ${sec("unclear", "Unclear instructions", unclearHtml(c), { open: isOpen("unclear"), badge: c.open_unclear ? `${c.open_unclear} open` : "none", badgeClass: c.open_unclear ? "warn" : "" })}
     ${sec("more", "Duplicate or delete", moreHtml(c), { open: isOpen("more") })}`;
@@ -245,6 +246,7 @@ function renderCampaign(c, keepScroll = false) {
   bindSources(c);
   bindBrief(c);
   bindRules(c);
+  bindLogo(c);
   bindGuidelines(c);
   bindUnclear(c);
   bindMore(c);
@@ -265,10 +267,19 @@ async function saveCampaign(c, patch, message) {
   }
 }
 
+const LOGO_FIELD_LABELS = {
+  "logo_settings.logo_id": "Logo", "logo_settings.position": "Position",
+  "logo_settings.x_pct": "Across (custom position)", "logo_settings.y_pct": "Down (custom position)",
+  "logo_settings.width_pct": "Size", "logo_settings.opacity_pct": "Opacity", "logo_settings.margin_pct": "Edge margin",
+  "logo_settings.timing.mode": "When it appears", "logo_settings.timing.seconds": "Seconds",
+  "logo_settings.timing.start_s": "From (seconds)", "logo_settings.timing.end_s": "Until (seconds)",
+};
+
 // "rules.clip.min_seconds: must be a number" → "Shortest clip (seconds): must be a number"
 function friendlyError(e) {
   const field = e.data && e.data.field;
   if (!field || !e.message.startsWith(field)) return e.message;
+  if (LOGO_FIELD_LABELS[field]) return LOGO_FIELD_LABELS[field] + e.message.slice(field.length);
   const m = field.match(/^rules\.(\w+)\.(.+)$/);
   const el = m && app.querySelector(`[data-group="${m[1]}"] [data-path="${CSS.escape(m[2])}"]`);
   const label = el && el.querySelector(".field");
@@ -608,6 +619,234 @@ function bindRules(c) {
   }));
 }
 
+// logo & branding --------------------------------------------------------------
+const LOGO_POSITIONS = [["top_left", "Top left"], ["top_right", "Top right"],
+  ["bottom_left", "Bottom left"], ["bottom_right", "Bottom right"]];
+const LOGO_ACCEPT = "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp";
+
+function normLogoSettings(s) {
+  const d = { logo_id: null, position: "top_right", x_pct: null, y_pct: null, width_pct: 15,
+    opacity_pct: 100, margin_pct: 3, timing: { mode: "always", seconds: null, start_s: null, end_s: null } };
+  const out = { ...d, ...(s || {}) };
+  out.timing = { ...d.timing, ...((s && s.timing) || {}) };
+  if (!["always", "first", "last", "range"].includes(out.timing.mode)) out.timing.mode = "always";
+  return out;
+}
+
+function logoBadge(c) {
+  const active = c.logos.find((l) => l.id === (c.logo_settings || {}).logo_id);
+  if (active) return { text: "set up", cls: "ok" };
+  if (c.rules.branding.logo_required === true) return { text: "required", cls: "warn" };
+  return { text: c.logos.length ? "none selected" : "none", cls: "" };
+}
+
+function timingText(t) {
+  if (t.mode === "first") return t.seconds ? `Shown for the first ${t.seconds} s` : "Shown at the start (set seconds)";
+  if (t.mode === "last") return t.seconds ? `Shown for the last ${t.seconds} s` : "Shown at the end (set seconds)";
+  if (t.mode === "range") return t.start_s != null && t.end_s != null ? `Shown from ${t.start_s} s to ${t.end_s} s` : "Shown between two times (set them)";
+  return "Shown for the whole clip";
+}
+
+function logoHtml(c) {
+  const s = normLogoSettings(c.logo_settings);
+  const active = c.logos.find((l) => l.id === s.logo_id);
+  const required = c.rules.branding.logo_required === true;
+  return `
+    <p class="small muted" style="margin:0">Upload the logo this campaign asks you to show in clips. A PNG with a
+      transparent background works best. This saves the logo and how to place it; it's added to the clips
+      in the rendering phase.</p>
+    ${required ? `<div class="notice ${active ? "ok" : "err"}">This campaign requires its logo in clips.${active ? "" : " Upload one and choose it below."}</div>` : ""}
+    ${c.rules.branding.prohibited_logos.length ? `<div class="notice warn">Must <strong>not</strong> appear in clips: ${c.rules.branding.prohibited_logos.map(esc).join(", ")}.</div>` : ""}
+    ${c.logos.map((l) => `
+      <div class="logo-item${l.id === s.logo_id ? " active" : ""}">
+        <div class="checker"><img src="/api/campaigns/${esc(c.id)}/logos/${esc(l.id)}" alt="${esc(l.original_name)}"></div>
+        <div class="logo-meta">
+          <strong>${esc(l.original_name)}</strong>
+          <span class="small muted">${l.width}×${l.height} px · ${fmtBytes(l.size)}</span>
+          ${l.has_alpha ? `<span class="small ok-text">✓ Transparent background</span>`
+            : `<span class="small warn-text">No transparent background: it will show as a solid rectangle.</span>`}
+          <div class="row">
+            ${l.id === s.logo_id ? `<span class="badge ok">In use</span>` : `<button type="button" class="btn small" data-use-logo="${esc(l.id)}">Use this logo</button>`}
+            <button type="button" class="btn small danger" data-rm-logo="${esc(l.id)}">Remove</button>
+          </div>
+        </div>
+      </div>`).join("")}
+    <label class="btn block${c.logos.length ? "" : " primary"}">${c.logos.length ? "Upload another logo" : "Upload logo (PNG, JPG or WEBP)"}
+      <input type="file" accept="${LOGO_ACCEPT}" class="visually-hidden" id="logo-file"></label>
+    ${active ? logoEditorHtml(c, s, active) : (c.logos.length ? `<p class="small muted" style="margin:0">Choose <strong>Use this logo</strong> to set its position.</p>` : "")}`;
+}
+
+function logoEditorHtml(c, s, active) {
+  const t = s.timing;
+  const custom = s.position === "custom";
+  const slider = (id, label, min, max, step, value, unit) => `
+    <div class="slider">
+      <div class="row spread"><label class="field" for="${id}" style="margin:0">${label}</label><span class="small muted" data-out="${id}">${value}${unit}</span></div>
+      <input type="range" id="${id}" min="${min}" max="${max}" step="${step}" value="${value}" data-unit="${unit}">
+    </div>`;
+  return `
+    <div class="logo-editor">
+      <div class="preview-wrap">
+        <div class="frame9x16" id="lp-frame" aria-label="Preview of a 9:16 clip">
+          <div class="lp-scene"></div>
+          <div class="lp-caption">Captions sit around here</div>
+          <img id="lp-logo" src="/api/campaigns/${esc(c.id)}/logos/${esc(active.id)}" alt="" data-ratio="${active.height / active.width}">
+        </div>
+        <div class="small muted center" id="lp-timing">${esc(timingText(t))}</div>
+        <div class="small muted center">Preview only · 9:16 frame</div>
+      </div>
+      <div class="stack">
+        <div>
+          <span class="field">Position</span>
+          <div class="pos-grid" role="radiogroup" aria-label="Logo position">
+            ${LOGO_POSITIONS.map(([k, l]) => `<button type="button" class="btn small" role="radio" data-pos="${k}" aria-checked="${s.position === k}">${l}</button>`).join("")}
+            <button type="button" class="btn small wide" role="radio" data-pos="custom" aria-checked="${custom}">Custom position</button>
+          </div>
+        </div>
+        <div id="lp-custom" class="stack" ${custom ? "" : "hidden"}>
+          ${slider("lp-x", "Across (centre)", 0, 100, 1, s.x_pct ?? 50, "%")}
+          ${slider("lp-y", "Down (centre)", 0, 100, 1, s.y_pct ?? 15, "%")}
+        </div>
+        ${slider("lp-w", "Size (width of frame)", 3, 50, 1, s.width_pct, "%")}
+        ${slider("lp-o", "Opacity", 10, 100, 5, s.opacity_pct, "%")}
+        ${slider("lp-m", "Edge margin", 0, 20, 1, s.margin_pct, "%")}
+        <div>
+          <label class="field" for="lp-mode">When it appears</label>
+          <select id="lp-mode">
+            <option value="always"${t.mode === "always" ? " selected" : ""}>Whole clip</option>
+            <option value="first"${t.mode === "first" ? " selected" : ""}>First few seconds</option>
+            <option value="last"${t.mode === "last" ? " selected" : ""}>Last few seconds</option>
+            <option value="range"${t.mode === "range" ? " selected" : ""}>Between two times</option>
+          </select>
+          <div class="row" id="lp-secs-row" style="margin-top:8px" ${["first", "last"].includes(t.mode) ? "" : "hidden"}>
+            <label class="small" for="lp-secs">Seconds</label><input type="number" id="lp-secs" inputmode="decimal" min="0.5" step="0.5" value="${t.seconds ?? ""}" style="flex:1">
+          </div>
+          <div class="row" id="lp-range-row" style="margin-top:8px" ${t.mode === "range" ? "" : "hidden"}>
+            <label class="small" for="lp-start">From</label><input type="number" id="lp-start" inputmode="decimal" min="0" step="0.5" value="${t.start_s ?? ""}" style="flex:1">
+            <label class="small" for="lp-end">until</label><input type="number" id="lp-end" inputmode="decimal" min="0" step="0.5" value="${t.end_s ?? ""}" style="flex:1">
+            <span class="small muted">seconds</span>
+          </div>
+        </div>
+        <div class="row">
+          <button type="button" class="btn primary" id="lp-save">Save logo settings</button>
+          <span class="small muted" id="lp-dirty"></span>
+        </div>
+      </div>
+    </div>`;
+}
+
+function readLogoSettings(c) {
+  const s = normLogoSettings(c.logo_settings);
+  const checked = app.querySelector('[data-pos][aria-checked="true"]');
+  const pos = checked ? checked.dataset.pos : s.position;
+  const num = (id) => { const v = document.getElementById(id).value.trim(); return v === "" ? null : Number(v); };
+  const mode = document.getElementById("lp-mode").value;
+  return {
+    logo_id: s.logo_id,
+    position: pos,
+    x_pct: pos === "custom" ? num("lp-x") : null,
+    y_pct: pos === "custom" ? num("lp-y") : null,
+    width_pct: num("lp-w"),
+    opacity_pct: num("lp-o"),
+    margin_pct: num("lp-m"),
+    timing: {
+      mode,
+      seconds: ["first", "last"].includes(mode) ? num("lp-secs") : null,
+      start_s: mode === "range" ? num("lp-start") : null,
+      end_s: mode === "range" ? num("lp-end") : null,
+    },
+  };
+}
+
+function drawLogoPreview(settings) {
+  const frame = document.getElementById("lp-frame");
+  const img = document.getElementById("lp-logo");
+  if (!frame || !img) return;
+  const W = frame.clientWidth, H = frame.clientHeight;
+  const w = W * (settings.width_pct || 15) / 100;
+  const h = w * Number(img.dataset.ratio || 1);
+  const m = W * (settings.margin_pct || 0) / 100;
+  let left, top;
+  if (settings.position === "custom") {
+    left = W * (settings.x_pct ?? 50) / 100 - w / 2;
+    top = H * (settings.y_pct ?? 15) / 100 - h / 2;
+  } else {
+    left = settings.position.endsWith("left") ? m : W - w - m;
+    top = settings.position.startsWith("top") ? m : H - h - m;
+  }
+  left = Math.max(0, Math.min(W - w, left));
+  top = Math.max(0, Math.min(H - h, top));
+  Object.assign(img.style, { width: `${w}px`, left: `${left}px`, top: `${top}px`,
+    opacity: String((settings.opacity_pct || 100) / 100) });
+  document.getElementById("lp-timing").textContent = timingText(settings.timing);
+}
+
+// One resize handler for the whole app; it only redraws when a logo editor is on screen.
+let logoPreviewRedraw = null;
+window.addEventListener("resize", () => {
+  if (logoPreviewRedraw && document.getElementById("lp-frame")) logoPreviewRedraw();
+});
+
+function bindLogo(c) {
+  logoPreviewRedraw = null;
+  const input = document.getElementById("logo-file");
+  input.addEventListener("change", async () => {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (/\.svg$/i.test(file.name)) { toast("SVG files can't be used as logos. Use a PNG, JPG or WEBP.", true); return; }
+    if (file.size > 10 * 1024 * 1024) { toast("Logos can be up to 10 MB.", true); return; }
+    toast("Uploading logo…");
+    try {
+      const res = await fetch(`/api/campaigns/${c.id}/logos?filename=${encodeURIComponent(file.name)}`, {
+        method: "PUT", body: file, credentials: "same-origin", headers: { "Content-Type": "application/octet-stream" },
+      });
+      let data = null;
+      try { data = await res.json(); } catch { data = null; }
+      if (!res.ok || !data) throw new Error((data && data.error) || `Upload failed (HTTP ${res.status}).`);
+      rememberOpen(c.id);
+      renderCampaign(data, true);
+      const added = data.logos[data.logos.length - 1];
+      toast(added && !added.has_alpha ? "Logo added. Tip: a PNG with a transparent background looks better." : "Logo added ✓");
+    } catch (e) { toast(e.message, true); }
+  });
+  app.querySelectorAll("[data-use-logo]").forEach((b) => b.addEventListener("click", () =>
+    saveCampaign(c, { logo_settings: { ...normLogoSettings(c.logo_settings), logo_id: b.dataset.useLogo } }, "Logo selected")));
+  app.querySelectorAll("[data-rm-logo]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Remove this logo from the campaign?")) return;
+    try {
+      rememberOpen(c.id);
+      renderCampaign(await api("DELETE", `/api/campaigns/${c.id}/logos/${b.dataset.rmLogo}`), true);
+      toast("Logo removed");
+    } catch (e) { toast(e.message, true); }
+  }));
+  if (!document.getElementById("lp-frame")) return;
+
+  const dirty = () => { document.getElementById("lp-dirty").textContent = "Not saved yet"; };
+  const redraw = () => { if (document.getElementById("lp-frame")) drawLogoPreview(readLogoSettings(c)); };
+  logoPreviewRedraw = redraw;
+  app.querySelectorAll("[data-pos]").forEach((b) => b.addEventListener("click", () => {
+    app.querySelectorAll("[data-pos]").forEach((x) => x.setAttribute("aria-checked", String(x === b)));
+    document.getElementById("lp-custom").hidden = b.dataset.pos !== "custom";
+    redraw(); dirty();
+  }));
+  app.querySelectorAll('.logo-editor input[type="range"]').forEach((r) => r.addEventListener("input", () => {
+    app.querySelector(`[data-out="${r.id}"]`).textContent = r.value + r.dataset.unit;
+    redraw(); dirty();
+  }));
+  const mode = document.getElementById("lp-mode");
+  mode.addEventListener("change", () => {
+    document.getElementById("lp-secs-row").hidden = !["first", "last"].includes(mode.value);
+    document.getElementById("lp-range-row").hidden = mode.value !== "range";
+    redraw(); dirty();
+  });
+  ["lp-secs", "lp-start", "lp-end"].forEach((id) => document.getElementById(id).addEventListener("input", () => { redraw(); dirty(); }));
+  document.getElementById("lp-save").addEventListener("click", () =>
+    saveCampaign(c, { logo_settings: readLogoSettings(c) }, "Logo settings saved"));
+  const img = document.getElementById("lp-logo");
+  if (img.complete) redraw(); else img.addEventListener("load", redraw);
+  redraw();
+}
+
 // guidelines -----------------------------------------------------------------
 function guidelinesHtml(c) {
   return `<p class="small muted" style="margin:0">Global guidelines apply as recommendations unless you change them here.
@@ -689,8 +928,10 @@ function moreHtml(c) {
 function bindMore(c) {
   document.getElementById("dup").addEventListener("click", async () => {
     if (!confirm(`Make a copy of "${c.name}" with all its rules?`)) return;
+    const copyLogos = c.logos.length > 0 &&
+      confirm(`Also copy its ${c.logos.length} logo${c.logos.length === 1 ? "" : "s"}? (Cancel = copy without logos)`);
     try {
-      const copy = await api("POST", `/api/campaigns/${c.id}/duplicate`, {});
+      const copy = await api("POST", `/api/campaigns/${c.id}/duplicate`, { copy_logos: copyLogos });
       toast("Copy created");
       location.hash = `#/c/${copy.id}`;
     } catch (e) { toast(e.message, true); }
