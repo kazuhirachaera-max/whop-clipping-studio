@@ -2,7 +2,7 @@
 "use strict";
 
 // Must match clipper/__init__.py (a test checks this).
-const APP_VERSION = "0.2.1";
+const APP_VERSION = "0.3.0-dev.2";
 const RESTART_HELP = "In the Codespaces terminal press Ctrl+C, then run: bash scripts/start.sh";
 
 const app = document.getElementById("app");
@@ -1052,14 +1052,34 @@ function bindSource(p) {
 
 // ------------------------------------------------------------------ router
 
+function updateNav(h) {
+  const section = /^#\/(campaigns|c\/)/.test(h) ? "campaigns"
+    : /^#\/(settings|trash)/.test(h) ? "settings" : "projects";
+  document.querySelectorAll("[data-nav]").forEach((a) => {
+    if (a.dataset.nav === section) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+}
+
 function route() {
   const h = location.hash || "#/";
   let m;
+  updateNav(h);
+  // Campaign screens live in campaigns.js.
+  if (h === "#/campaigns") return renderCampaignList();
+  if (h === "#/campaigns/new") return renderCampaignNew();
+  if ((m = h.match(/^#\/c\/([a-f0-9]{16})$/))) return loadCampaign(m[1]);
+  if (h === "#/settings") return renderSettings();
+  if (h === "#/settings/guidelines") return renderGuidelinesPage();
+  if (h === "#/trash") return renderTrash();
   if (h === "#/new") return renderNew();
   if ((m = h.match(/^#\/p\/([a-f0-9]{16})$/))) return loadProject(m[1]);
   return renderList();
 }
 
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); route(); });
-checkServerVersion();
-route();
+// Wait until every script (including campaigns.js) has loaded.
+window.addEventListener("DOMContentLoaded", () => {
+  checkServerVersion();
+  route();
+});

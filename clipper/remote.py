@@ -627,3 +627,60 @@ def youtube_lookup(fetcher: Fetcher, info: dict) -> dict:
     if status >= 500:
         return unverified("YouTube had a temporary problem.", where)
     return unverified("YouTube gave an unexpected answer.", where)
+
+
+# ---------------------------------------------------------------- campaign sources
+
+YOUTUBE_CHANNEL_RE = re.compile(
+    r"^/(?:(@[A-Za-z0-9._-]{1,100})|channel/(UC[A-Za-z0-9_-]{10,40})|(?:c|user)/([A-Za-z0-9._-]{1,100}))"
+    r"(?:/(?:videos|streams|shorts|featured|live|playlists|about|community))?/?$")
+
+
+def parse_source_link(text) -> dict:
+    """Read a link to an approved campaign content source.
+
+    Unlike parse_link (which is for one video to import), this also accepts YouTube
+    channel links and pages on other platforms, because those can be authorised sources.
+    Returns {"type", "url", "handle", "label", "video_info"}; nothing is downloaded.
+    """
+    raw = str(text or "").strip()
+    if raw and "://" not in raw and re.match(r"^[\w-]+(\.[\w-]+)+(/|$)", raw):
+        raw = "https://" + raw
+    parts = urlsplit(raw)
+    host = (parts.hostname or "").lower().rstrip(".")
+    if host in YOUTUBE_HOSTS and parts.scheme in ("http", "https"):
+        m = YOUTUBE_CHANNEL_RE.match(parts.path)
+        if m:
+            handle, channel_id, legacy = m.groups()
+            if handle:
+                url = f"https://www.youtube.com/{handle}"
+            elif channel_id:
+                url = f"https://www.youtube.com/channel/{channel_id}"
+            else:
+                url = f"https://www.youtube.com{parts.path.rstrip('/')}"
+                url = re.sub(r"/(videos|streams|shorts|featured|live|playlists|about|community)$",
+                             "", url)
+            return {"type": "youtube_channel", "url": url, "handle": handle,
+                    "label": handle or (f"YouTube channel {channel_id}" if channel_id
+                                        else f"YouTube channel {legacy}"),
+                    "video_info": None}
+    try:
+        info = parse_link(raw)
+    except LinkError:
+        for domain, name in PLATFORM_PAGES.items():
+            if _host_matches(host, domain) and parts.scheme in ("http", "https"):
+                return {"type": "other", "url": urlunsplit(parts._replace(fragment="")),
+                        "handle": None, "label": f"{name} page", "video_info": None}
+        raise
+    if info["kind"] == "youtube":
+        return {"type": "youtube_video", "url": info["canonical_url"], "handle": None,
+                "label": "YouTube video", "video_info": info}
+    kind = {"google_drive": "drive", "dropbox": "dropbox"}.get(info["kind"], "website")
+    label = {"drive": "Google Drive", "dropbox": "Dropbox"}.get(kind, host)
+    return {"type": kind, "url": info["url"], "handle": None, "label": label, "video_info": None}
+
+
+def handle_from_channel_url(url: str | None):
+    """'https://www.youtube.com/@Name' → '@Name' (None if the URL has no handle)."""
+    m = re.match(r"^https://(?:www\.)?youtube\.com/(@[A-Za-z0-9._-]{1,100})/?$", url or "")
+    return m.group(1) if m else None

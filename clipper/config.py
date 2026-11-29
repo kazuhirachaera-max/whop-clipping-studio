@@ -21,6 +21,9 @@ class Config:
     stale_upload_hours: int = 48
     net_timeout: float = 30.0          # seconds to wait on a remote website
     youtube_timeout: float = 10.0      # the YouTube lookup is small; don't make the phone wait long
+    logo_max_bytes: int = 10 * MB
+    campaign_brief_max_bytes: int = 50 * MB
+    trash_days: int = 30               # "Recently deleted" campaigns are kept this long
     # Only for local testing: lets link imports reach this computer / private networks.
     allow_private_urls: bool = False
 

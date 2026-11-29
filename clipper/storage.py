@@ -3,9 +3,14 @@
 Layout under the data directory:
     projects/<project_id>/project.json   project settings + file info
     projects/<project_id>/video.<ext>    the uploaded source video
-    projects/<project_id>/brief.<ext>    the uploaded campaign brief file (optional)
+    projects/<project_id>/brief.<ext>    the project's notes file (optional; formerly "brief")
+    projects/<project_id>/project.v1.bak.json  one-time copy made before a v1 file is upgraded
     uploads/<upload_id>.json             an upload in progress
     uploads/<upload_id>.part             bytes received so far
+
+Project files are upgraded lazily: an older project.json is read with new fields filled in
+memory, and only rewritten (after a one-time .bak copy) when the project is next saved.
+Nothing is removed from a project during an upgrade.
 """
 
 from __future__ import annotations
@@ -23,12 +28,43 @@ from .config import Config
 
 CONTENT_TYPES = {
     "gaming": "Gaming",
-    "gta6": "GTA 6",
+    "gta6": "GTA 6",  # kept for projects created before campaigns existed
     "podcast": "Podcast",
     "interview": "Interview",
     "business": "Business",
+    "motivation_lifestyle": "Motivation & lifestyle",
+    "education": "Education",
+    "influencer": "Influencers & creators",
+    "product_promotion": "Product promotion",
     "general": "General",
+    "other": "Other",
 }
+
+PROJECT_SCHEMA_VERSION = 2
+CAPTION_PLATFORMS = ("tiktok", "instagram", "youtube")
+
+
+def project_defaults() -> dict:
+    """Fields added in schema 2. Fresh objects every call (never shared between projects)."""
+    return {
+        "campaign_id": None,
+        "campaign_source_id": None,
+        "caption_drafts": {k: "" for k in CAPTION_PLATFORMS},
+        "performance": [],
+        "compliance_confirmations": {},
+        "youtube_reference": None,
+    }
+
+
+def upgrade_project(project: dict) -> dict:
+    """Add any missing schema-2 fields in place. Never removes or changes existing values."""
+    for key, value in project_defaults().items():
+        project.setdefault(key, value)
+    if isinstance(project.get("caption_drafts"), dict):
+        for k in CAPTION_PLATFORMS:
+            project["caption_drafts"].setdefault(k, "")
+    project["schema_version"] = PROJECT_SCHEMA_VERSION
+    return project
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".m4v"}
 BRIEF_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".heic", ".webp", ".txt", ".md"}
@@ -92,6 +128,24 @@ def _write_json(path: Path, data: dict) -> None:
 
 def _read_json(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def safe_child(base: Path, *parts: str) -> Path:
+    """Join `parts` onto `base`, refusing anything that could leave `base`.
+
+    Each part must be a single plain name: no separators, no "." / "..", no NUL,
+    no absolute paths. The result must also not pass through a symlink.
+    """
+    base_resolved = Path(base).resolve()
+    for part in parts:
+        if (not isinstance(part, str) or not part or part in (".", "..") or "/" in part
+                or "\\" in part or "\x00" in part or part.startswith("~")
+                or "%2e" in part.lower() or "%2f" in part.lower()):
+            raise StoreError(400, "Invalid file or folder name.")
+    target = base_resolved.joinpath(*parts)
+    if target.resolve() != target or base_resolved not in target.parents:
+        raise StoreError(400, "Invalid file or folder name.")
+    return target
 
 
 def _dir_size(path: Path) -> int:
@@ -158,8 +212,15 @@ class Store:
         return _read_json(path)
 
     def _save(self, project: dict) -> None:
+        pdir = self._project_dir(project["id"])
+        path = pdir / "project.json"
+        if (project.get("schema_version") or 1) < PROJECT_SCHEMA_VERSION and path.exists():
+            backup = pdir / "project.v1.bak.json"
+            if not backup.exists():
+                shutil.copy2(path, backup)  # one-time copy of the original file
+        upgrade_project(project)
         project["updated_at"] = _now()
-        _write_json(self._project_dir(project["id"]) / "project.json", project)
+        _write_json(path, project)
 
     @staticmethod
     def _clean_fields(fields: dict, partial: bool) -> dict:
@@ -185,7 +246,7 @@ class Store:
 
     @staticmethod
     def _public(project: dict) -> dict:
-        p = dict(project)
+        p = upgrade_project(json.loads(json.dumps(project)))  # defaults in memory only
         has_brief = bool(p.get("brief_text", "").strip()) or bool(p.get("brief_file"))
         p["has_video"] = bool(p.get("video"))
         p["has_brief"] = has_brief
@@ -205,10 +266,12 @@ class Store:
             now = _now()
             project = {
                 "id": pid,
+                "schema_version": PROJECT_SCHEMA_VERSION,
                 "created_at": now,
                 "updated_at": now,
                 "video": None,
                 "brief_file": None,
+                **project_defaults(),
                 **clean,
             }
             self._save(project)
@@ -247,6 +310,54 @@ class Store:
                 project["video"]["duration_seconds"] = round(duration, 2)
             self._save(project)
         return self._public(project)
+
+    # ------------------------------------------------ campaign links (data layer)
+
+    def assign_campaign(self, project_id: str, campaign_id: str | None) -> dict:
+        """Link a project to a campaign (or None). Confirmations made under the previous
+        campaign no longer apply, so they are cleared."""
+        if campaign_id is not None and not valid_id(campaign_id):
+            raise StoreError(400, "Invalid campaign.")
+        with self._lock:
+            project = self._load(project_id)
+            if project.get("campaign_id") != campaign_id:
+                project["campaign_id"] = campaign_id
+                project["campaign_source_id"] = None
+                project["compliance_confirmations"] = {}
+                project.pop("former_campaign_id", None)
+                project.pop("former_campaign_name", None)
+            self._save(project)
+        return self._public(project)
+
+    def unassign_campaign(self, campaign_id: str, campaign_name: str) -> int:
+        """Called when a campaign moves to Recently deleted. Projects are kept, never deleted."""
+        count = 0
+        with self._lock:
+            for p in self.list_projects():
+                if p.get("campaign_id") == campaign_id:
+                    project = self._load(p["id"])
+                    project.update(campaign_id=None, campaign_source_id=None,
+                                   compliance_confirmations={},
+                                   former_campaign_id=campaign_id,
+                                   former_campaign_name=campaign_name)
+                    self._save(project)
+                    count += 1
+        return count
+
+    def relink_campaign(self, campaign_id: str) -> int:
+        """Called when a campaign is restored: re-link projects it unassigned, unless the
+        user has assigned them to another campaign since."""
+        count = 0
+        with self._lock:
+            for p in self.list_projects():
+                if p.get("campaign_id") is None and p.get("former_campaign_id") == campaign_id:
+                    project = self._load(p["id"])
+                    project["campaign_id"] = campaign_id
+                    project.pop("former_campaign_id", None)
+                    project.pop("former_campaign_name", None)
+                    self._save(project)
+                    count += 1
+        return count
 
     def set_youtube_reference(self, project_id: str, reference: dict) -> dict:
         with self._lock:

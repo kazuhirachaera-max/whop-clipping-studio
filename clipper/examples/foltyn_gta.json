@@ -1,0 +1,78 @@
+{
+  "_comment": "Editable EXAMPLE campaign. These values apply only to this one profile. Settings the brief doesn't specify are left unset (null/empty) and are not checked.",
+  "name": "Foltyn GTA Clipper",
+  "category": "gaming",
+  "topic": "GTA 6",
+  "creator": "Foltyn",
+  "sources": [
+    {
+      "type": "youtube_channel",
+      "url": "https://www.youtube.com/@FoltynGaming3",
+      "handle": "@FoltynGaming3",
+      "label": "Foltyn on YouTube"
+    }
+  ],
+  "brief": {
+    "text": "Content source\n- New GTA 6 videos uploaded to Foltyn's YouTube channel.\n- GTA 5 content is not allowed.\n\nRequired first-line tags\n- Instagram: @realfoltyn\n- YouTube: @FoltynFamily\n- TikTok: @klfoltyn\n\nPerformance requirements\n- Minimum engagement rate: 0.75%.\n- T1 audience required (manual verification if necessary).\n- Quality over quantity.\n\nProhibited content and actions\n- No negativity toward Foltyn.\n- No story shares.\n- No collaboration posts.\n- Do not post to accounts with low engagement.\n- No external logos such as Stake, Rainbet or Kalshi.\n- Do not repost the same clips.\n- No low-effort submissions.\n- Do not steal clips from other creators.\n- Do not steal captions, including simply rewording someone else's caption.\n- If using the same source video, create a genuinely unique edit and caption.\n\nQuality requirements\n- Good audio quality.\n- Good video quality.\n- Review the provided content before posting.\n- Check for prohibited content, language or logos."
+  },
+  "rules": {
+    "content": {
+      "sources_only": true,
+      "approved_categories": ["GTA 6"],
+      "prohibited_content": [
+        "Negativity toward Foltyn",
+        "Clips stolen from other creators"
+      ],
+      "excluded_topics": ["GTA 5"],
+      "creator_restrictions": "Only new GTA 6 videos uploaded to Foltyn's YouTube channel.",
+      "freshness": {"mode": "new_only", "after_date": null, "max_age_days": null},
+      "duplicates": {"no_reposts": true, "unique_edit_required": true}
+    },
+    "clip": {
+      "platforms": ["tiktok", "instagram", "youtube"]
+    },
+    "caption": {
+      "first_line": {"tiktok": "@klfoltyn", "instagram": "@realfoltyn", "youtube": "@FoltynFamily", "any": ""},
+      "unique_caption_required": true
+    },
+    "branding": {
+      "logo_required": null,
+      "prohibited_logos": ["Stake", "Rainbet", "Kalshi"],
+      "prohibited_logo_severity": "fail"
+    },
+    "performance": {
+      "min_engagement_rate_pct": 0.75,
+      "engagement_formula": null,
+      "audience_tier": "T1",
+      "account_requirements": "Do not post to accounts with low engagement."
+    },
+    "submission": {
+      "prohibited_post_types": ["Story shares", "Collaboration posts"],
+      "instructions": "Quality over quantity. Review the provided content before posting."
+    },
+    "additional": {
+      "special_restrictions": "Do not steal captions, including simply rewording someone else's caption. If using the same source video, create a genuinely unique edit and caption.",
+      "editor_notes": "Check for prohibited content, language or logos. Keep audio and video quality high."
+    }
+  },
+  "guidelines": {
+    "quality-over-quantity": "required",
+    "good-audio-video": "required",
+    "no-stealing": "required",
+    "review-content": "required",
+    "hide-prohibited-logos": "required",
+    "no-low-effort": "required"
+  },
+  "unclear": [
+    {
+      "text": "The brief requires a T1 audience but doesn't say how it is verified. Confirm manually for each post.",
+      "origin": "brief",
+      "status": "open"
+    },
+    {
+      "text": "The brief sets a 0.75% minimum engagement rate but doesn't define the formula. The app's default formula needs your confirmation.",
+      "origin": "brief",
+      "status": "open"
+    }
+  ]
+}

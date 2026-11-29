@@ -20,6 +20,26 @@ API (all JSON unless noted):
     POST   /api/projects/<pid>/imports        {url, permission_confirmed, download_anyway?}
     GET    /api/imports/<iid>                 import progress
     DELETE /api/imports/<iid>                 cancel an import
+
+Campaigns (each one fully independent; see campaigns.py):
+    GET    /api/campaigns                     list + categories, platforms
+    POST   /api/campaigns                     {name, category, topic, creator}
+    POST   /api/campaigns/example             add the editable example campaign
+    GET    /api/campaigns/<cid>               full campaign + effective guidelines
+    PATCH  /api/campaigns/<cid>               {name|category|topic|creator|status|brief|guidelines|rules|unclear}
+    DELETE /api/campaigns/<cid>               move to Recently deleted (projects become Unassigned)
+    POST   /api/campaigns/<cid>/duplicate     explicit copy
+    POST   /api/campaigns/<cid>/sources       {url, label?}  (YouTube channels/videos, Drive, Dropbox, web)
+    DELETE /api/campaigns/<cid>/sources/<sid>
+    PUT    /api/campaigns/<cid>/brief-file?filename=…   raw file bytes
+    GET    /api/campaigns/<cid>/brief-file
+    DELETE /api/campaigns/<cid>/brief-file
+    POST   /api/campaigns/<cid>/brief/suggestions       rule suggestions (nothing is applied)
+    POST   /api/campaigns/<cid>/rules/apply             {section, field, op, value} one accepted change
+    GET    /api/campaigns-trash               Recently deleted
+    POST   /api/campaigns-trash/<cid>/restore
+    GET    /api/guidelines                    global guidelines
+    PUT    /api/guidelines                    {items: [...]}
 """
 
 from __future__ import annotations
@@ -36,8 +56,15 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
 from .config import Config
+from .campaigns import CampaignStore
+from .guidelines import GuidelineStore
+from .brief_rules import find_rules
+from .campaigns import CAMPAIGN_CATEGORIES, PLATFORMS
+from .guidelines import effective_guidelines
 from .imports import ImportManager
-from .remote import probe_file, public_probe, parse_link, youtube_lookup
+from .migrations import startup
+from .remote import (handle_from_channel_url, parse_link, parse_source_link, probe_file,
+                     public_probe, youtube_lookup)
 from .storage import CONTENT_TYPES, Store, StoreError
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -68,6 +95,24 @@ ROUTES = [
     ("POST", r"/api/projects/(\w+)/imports", "start_import"),
     ("GET", r"/api/imports/(\w+)", "import_status"),
     ("DELETE", r"/api/imports/(\w+)", "cancel_import"),
+    ("GET", r"/api/campaigns", "list_campaigns"),
+    ("POST", r"/api/campaigns", "create_campaign"),
+    ("POST", r"/api/campaigns/example", "create_example"),
+    ("GET", r"/api/campaigns/(\w+)", "get_campaign"),
+    ("PATCH", r"/api/campaigns/(\w+)", "update_campaign"),
+    ("DELETE", r"/api/campaigns/(\w+)", "delete_campaign"),
+    ("POST", r"/api/campaigns/(\w+)/duplicate", "duplicate_campaign"),
+    ("POST", r"/api/campaigns/(\w+)/sources", "add_source"),
+    ("DELETE", r"/api/campaigns/(\w+)/sources/(\w+)", "remove_source"),
+    ("PUT", r"/api/campaigns/(\w+)/brief-file", "put_campaign_brief"),
+    ("GET", r"/api/campaigns/(\w+)/brief-file", "get_campaign_brief"),
+    ("DELETE", r"/api/campaigns/(\w+)/brief-file", "delete_campaign_brief"),
+    ("POST", r"/api/campaigns/(\w+)/brief/suggestions", "brief_suggestions"),
+    ("POST", r"/api/campaigns/(\w+)/rules/apply", "apply_rule"),
+    ("GET", r"/api/campaigns-trash", "list_trash"),
+    ("POST", r"/api/campaigns-trash/(\w+)/restore", "restore_campaign"),
+    ("GET", r"/api/guidelines", "get_guidelines"),
+    ("PUT", r"/api/guidelines", "put_guidelines"),
 ]
 COMPILED = [(m, re.compile(f"^{p}$"), h) for m, p, h in ROUTES]
 
@@ -77,6 +122,8 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     store: Store  # set by make_server()
     imports: ImportManager
+    campaigns: CampaignStore
+    guidelines: GuidelineStore
     timeout = 60  # seconds of silence before a dead phone connection is dropped
 
     def handle(self):
@@ -181,7 +228,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def _send_file(self, path: Path, content_type: str, allow_range: bool, download_name=None):
+    def _send_file(self, path: Path, content_type: str, allow_range: bool, download_name=None,
+                   user_file: bool = False):
         size = path.stat().st_size
         start, end = 0, size - 1
         status = 200
@@ -219,6 +267,12 @@ class Handler(BaseHTTPRequestHandler):
         if download_name:
             safe = re.sub(r'[^\w.\- ]', "_", download_name)
             self.send_header("Content-Disposition", f'inline; filename="{safe}"')
+        if user_file and not content_type.startswith("application/pdf"):
+            # Uploaded images and text are shown, never run: no scripts, plugins or outside
+            # requests. (PDFs are left out: this policy would stop browsers showing them. They
+            # are already signature-checked and can't be treated as web pages thanks to nosniff.)
+            self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'; "
+                                                        "style-src 'unsafe-inline'; sandbox")
         self._security_headers()
         self.end_headers()
         if self.command == "HEAD":
@@ -284,7 +338,7 @@ class Handler(BaseHTTPRequestHandler):
     def h_get_brief_file(self, pid):
         path, ctype = self.store.file_path(pid, "brief")
         name = self.store.get_project(pid)["brief_file"]["original_name"]
-        self._send_file(path, ctype, allow_range=True, download_name=name)
+        self._send_file(path, ctype, allow_range=True, download_name=name, user_file=True)
 
     def h_delete_brief_file(self, pid):
         self._json(self.store.remove_brief_file(pid))
@@ -335,6 +389,120 @@ class Handler(BaseHTTPRequestHandler):
     def h_cancel_import(self, iid):
         self._json(self.imports.cancel(iid))
 
+    # ---------------------------------------------------------------- campaigns
+
+    def _campaign(self, cid: str) -> dict:
+        c = self.campaigns.get(cid)
+        c["effective_guidelines"] = effective_guidelines(self.guidelines.list(), c["guidelines"])
+        return c
+
+    def h_list_campaigns(self):
+        self._json({"campaigns": self.campaigns.list(), "categories": CAMPAIGN_CATEGORIES,
+                    "platforms": list(PLATFORMS), "trash_count": len(self.campaigns.list_trash())})
+
+    def h_create_campaign(self):
+        c = self.campaigns.create(self._read_json())
+        self._json(self._campaign(c["id"]), 201)
+
+    def h_create_example(self):
+        c = self.campaigns.create_example()
+        self._json(self._campaign(c["id"]), 201)
+
+    def h_get_campaign(self, cid):
+        self._json(self._campaign(cid))
+
+    def h_update_campaign(self, cid):
+        self.campaigns.update(cid, self._read_json())
+        self._json(self._campaign(cid))
+
+    def h_delete_campaign(self, cid):
+        self._json(self.campaigns.delete(cid))
+
+    def h_duplicate_campaign(self, cid):
+        body = self._read_json()
+        c = self.campaigns.duplicate(cid, copy_logos=body.get("copy_logos") is True)
+        self._json(self._campaign(c["id"]), 201)
+
+    def h_add_source(self, cid):
+        body = self._read_json()
+        current = self.campaigns.get(cid)
+        info = parse_source_link(body.get("url"))
+        if info["url"].lower() in {s["url"].lower() for s in current["sources"]}:
+            raise StoreError(409, "This source is already in the list.")
+        source = {"type": info["type"], "url": info["url"], "handle": info["handle"],
+                  "label": str(body.get("label") or "").strip() or info["label"]}
+        if info["type"] == "youtube_channel":
+            source["check"] = {"status": "saved",
+                               "details": "Saved by its address. YouTube has no free way to look "
+                                          "up channel details, so the name isn't checked."}
+        elif info["type"] == "youtube_video":
+            ref = youtube_lookup(self.imports.fetcher(self.imports.config.youtube_timeout),
+                                 info["video_info"])
+            source["title"] = ref["title"]
+            source["handle"] = handle_from_channel_url(ref.get("channel_url"))
+            if ref["channel"] and not body.get("label"):
+                source["label"] = f"YouTube video by {ref['channel']}"
+            source["check"] = {"status": ref["status"],
+                               "details": ref.get("lookup") or ref.get("message") or ""}
+        else:
+            source["check"] = {"status": "saved", "details": "Saved as a reference; nothing was downloaded."}
+        self.campaigns.add_source(cid, source)
+        self._json(self._campaign(cid), 201)
+
+    def h_remove_source(self, cid, sid):
+        self.campaigns.remove_source(cid, sid)
+        self._json(self._campaign(cid))
+
+    def h_put_campaign_brief(self, cid):
+        length = self._content_length()
+        if length > self.campaigns.config.campaign_brief_max_bytes:
+            self.close_connection = True  # don't read a huge body we will refuse anyway
+            raise StoreError(413, "Brief files can be up to "
+                             f"{self.campaigns.config.campaign_brief_max_bytes // (1024 * 1024)} MB.")
+        self._unread = length
+        filename = self.query.get("filename", [""])[0]
+        self.campaigns.save_brief_file(cid, filename, self._counting_reader(), length)
+        self._json(self._campaign(cid))
+
+    def h_get_campaign_brief(self, cid):
+        path, ctype, name = self.campaigns.brief_file(cid)
+        self._send_file(path, ctype, allow_range=True, download_name=name, user_file=True)
+
+    def h_delete_campaign_brief(self, cid):
+        self.campaigns.remove_brief_file(cid)
+        self._json(self._campaign(cid))
+
+    def h_brief_suggestions(self, cid):
+        self._read_json()
+        c = self.campaigns.get(cid)
+        text, note = self.campaigns.brief_text_for_rules(cid)
+        result = find_rules(text, c["rules"])
+        existing = {u["text"].lower() for u in c["unclear"]}
+        for u in result["unclear"]:
+            u["already"] = u["text"].lower() in existing
+        result["note"] = note
+        result["empty"] = not text.strip()
+        self._json(result)
+
+    def h_apply_rule(self, cid):
+        body = self._read_json()
+        self.campaigns.apply_rule(cid, str(body.get("section") or ""), str(body.get("field") or ""),
+                                  body.get("value"), str(body.get("op") or ""))
+        self._json(self._campaign(cid))
+
+    def h_list_trash(self):
+        self._json({"campaigns": self.campaigns.list_trash(),
+                    "days": self.campaigns.config.trash_days})
+
+    def h_restore_campaign(self, cid):
+        self._json(self.campaigns.restore(cid))
+
+    def h_get_guidelines(self):
+        self._json({"items": self.guidelines.list()})
+
+    def h_put_guidelines(self):
+        self._json({"items": self.guidelines.replace(self._read_json().get("items"))})
+
     def _counting_reader(self):
         handler = self
 
@@ -354,7 +522,16 @@ def make_server(config: Config) -> ThreadingHTTPServer:
         sys.stderr.write(f"Removed {removed} unfinished upload(s) older than "
                          f"{config.stale_upload_hours}h.\n")
     imports = ImportManager(store, config)
-    handler = type("BoundHandler", (Handler,), {"store": store, "imports": imports})
+    guidelines = GuidelineStore(config)
+    campaigns = CampaignStore(config, store)
+    report = startup(config, store, campaigns, guidelines)
+    if report["backup"]:
+        sys.stderr.write(f"Made a first automatic backup: {report['backup']}\n")
+    if report["purged"]:
+        sys.stderr.write(f"Removed {len(report['purged'])} campaign(s) from Recently deleted "
+                         "(backed up first).\n")
+    handler = type("BoundHandler", (Handler,), {"store": store, "imports": imports,
+                                                "campaigns": campaigns, "guidelines": guidelines})
     server = ThreadingHTTPServer((config.host, config.port), handler)
     server.daemon_threads = True
     return server
