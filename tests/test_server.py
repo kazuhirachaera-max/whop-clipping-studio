@@ -69,7 +69,7 @@ class ServerTest(unittest.TestCase):
     def upload(self, pid, kind, filename, data, chunk=1 * MB, conn=None):
         status, st = self.req("POST", f"/api/projects/{pid}/uploads",
                               {"kind": kind, "filename": filename, "size": len(data),
-                               "duration_seconds": 1200}, conn=conn)
+                               "duration_seconds": 1200, "permission_confirmed": True}, conn=conn)
         self.assertEqual(status, 201, st)
         uid, off = st["upload_id"], 0
         result = None
@@ -138,7 +138,7 @@ class ServerTest(unittest.TestCase):
         p = self.new_project()
         data = fake_mp4(2 * MB + 500)
         status, st = self.req("POST", f"/api/projects/{p['id']}/uploads",
-                              {"kind": "video", "filename": "a.mov", "size": len(data)})
+                              {"kind": "video", "permission_confirmed": True, "filename": "a.mov", "size": len(data)})
         uid = st["upload_id"]
         self.req("PUT", f"/api/uploads/{uid}?offset=0", data[:MB])
         # phone "forgets" and asks where to continue
@@ -157,7 +157,7 @@ class ServerTest(unittest.TestCase):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
         data = fake_mp4(MB + 10)
         status, st = self.req("POST", f"/api/projects/{p['id']}/uploads",
-                              {"kind": "video", "filename": "a.mp4", "size": len(data)}, conn=conn)
+                              {"kind": "video", "permission_confirmed": True, "filename": "a.mp4", "size": len(data)}, conn=conn)
         uid = st["upload_id"]
         status, _ = self.req("PUT", f"/api/uploads/{uid}?offset=999", data[:MB], conn=conn)
         self.assertEqual(status, 409)
@@ -173,14 +173,14 @@ class ServerTest(unittest.TestCase):
         p = self.new_project()
         pid = p["id"]
         self.assertEqual(self.req("POST", f"/api/projects/{pid}/uploads",
-                                  {"kind": "video", "filename": "x.avi", "size": 10})[0], 415)
+                                  {"kind": "video", "permission_confirmed": True, "filename": "x.avi", "size": 10})[0], 415)
         self.assertEqual(self.req("POST", f"/api/projects/{pid}/uploads",
-                                  {"kind": "video", "filename": "x.mp4", "size": 51 * MB})[0], 413)
+                                  {"kind": "video", "permission_confirmed": True, "filename": "x.mp4", "size": 51 * MB})[0], 413)
         self.assertEqual(self.req("POST", f"/api/projects/{pid}/uploads",
-                                  {"kind": "video", "filename": "x.mp4", "size": 0})[0], 400)
+                                  {"kind": "video", "permission_confirmed": True, "filename": "x.mp4", "size": 0})[0], 400)
         # right extension, wrong contents
         status, st = self.req("POST", f"/api/projects/{pid}/uploads",
-                              {"kind": "video", "filename": "x.mp4", "size": 100})
+                              {"kind": "video", "permission_confirmed": True, "filename": "x.mp4", "size": 100})
         status, res = self.req("PUT", f"/api/uploads/{st['upload_id']}?offset=0", b"A" * 100)
         self.assertEqual(status, 422)
         self.assertFalse(self.req("GET", f"/api/projects/{pid}")[1]["has_video"])
@@ -206,11 +206,33 @@ class ServerTest(unittest.TestCase):
     def test_delete_project_removes_unfinished_upload(self):
         p = self.new_project()
         status, st = self.req("POST", f"/api/projects/{p['id']}/uploads",
-                              {"kind": "video", "filename": "a.mp4", "size": 2 * MB})
+                              {"kind": "video", "permission_confirmed": True, "filename": "a.mp4", "size": 2 * MB})
         self.req("PUT", f"/api/uploads/{st['upload_id']}?offset=0", fake_mp4(MB))
         self.req("DELETE", f"/api/projects/{p['id']}")
         self.assertEqual(self.req("GET", f"/api/uploads/{st['upload_id']}")[0], 404)
         self.assertFalse(Path(self.tmp, "projects", p["id"]).exists())
+
+    def test_video_upload_requires_permission(self):
+        p = self.new_project()
+        for perm in (None, False, "yes"):
+            body = {"kind": "video", "filename": "a.mp4", "size": 100}
+            if perm is not None:
+                body["permission_confirmed"] = perm
+            status, res = self.req("POST", f"/api/projects/{p['id']}/uploads", body)
+            self.assertEqual(status, 400)
+            self.assertIn("permission", res["error"])
+        # brief files are not videos, so they don't need it
+        status, _ = self.req("POST", f"/api/projects/{p['id']}/uploads",
+                             {"kind": "brief", "filename": "b.txt", "size": 10})
+        self.assertEqual(status, 201)
+
+    def test_upload_records_source_and_permission(self):
+        p = self.new_project()
+        _, res = self.upload(p["id"], "video", "a.mp4", fake_mp4(MB))
+        src = res["project"]["video"]["source"]
+        self.assertEqual(src["type"], "upload")
+        self.assertIsInstance(src["permission_confirmed_at"], float)
+        self.assertEqual(res["project"]["video"]["source_label"], "Uploaded from your device")
 
     def test_storage_info(self):
         status, info = self.req("GET", "/api/storage")

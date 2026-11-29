@@ -109,8 +109,9 @@ function readDuration(file) {
     const finish = (val) => {
       if (done) return;
       done = true;
-      URL.revokeObjectURL(url);
       v.removeAttribute("src");
+      v.load();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
       resolve(val);
     };
     v.preload = "metadata";
@@ -214,7 +215,7 @@ class Uploader {
     }
     const st = await api("POST", `/api/projects/${this.projectId}/uploads`, {
       kind: this.kind, filename: this.file.name, size: this.file.size,
-      duration_seconds: this.duration,
+      duration_seconds: this.duration, permission_confirmed: this.kind === "video",
     });
     this.uploadId = st.upload_id;
     this.offset = st.offset;
@@ -458,6 +459,7 @@ async function renderList() {
           <span class="badge ${p.has_video ? "ok" : "warn"}">${p.has_video ? "✓ Video" : "No video"}</span>
           <span class="badge ${p.has_brief ? "ok" : "warn"}">${p.has_brief ? "✓ Brief" : "No brief"}</span>
           ${p.ready ? `<span class="badge ok">Ready</span>` : ""}
+          ${p.youtube_reference ? `<span class="badge">YouTube link</span>` : ""}
         </div>
       </a>`).join("")}
     <div class="card">
@@ -530,10 +532,7 @@ async function loadProject(id) {
 }
 
 function renderProject(p) {
-  const vUp = uploads.get(`${p.id}:video`);
   const bUp = uploads.get(`${p.id}:brief`);
-  const v = p.video;
-  const durWarn = v && v.duration_seconds && (v.duration_seconds < 5 * 60 || v.duration_seconds > 30 * 60);
 
   app.innerHTML = `
     <p style="margin:0 0 4px"><a href="#/" class="small">‹ All projects</a></p>
@@ -550,26 +549,7 @@ function renderProject(p) {
       </div>
     </section>
 
-    <section class="card stack">
-      <div>
-        <div class="step-label">Step 1</div>
-        <h2>Source video</h2>
-        <p class="small muted">MP4 or MOV, about 20 minutes. Up to ${fmtBytes(8 * 1024 ** 3)}.</p>
-      </div>
-      ${v ? `
-        <video controls playsinline preload="metadata" src="/api/projects/${esc(p.id)}/video?t=${Math.round(v.uploaded_at * 1000)}"></video>
-        <div class="small muted">${esc(v.original_name)} · ${fmtBytes(v.size)} · ${fmtDuration(v.duration_seconds)}</div>
-        ${durWarn ? `<div class="notice warn">This video is ${fmtDuration(v.duration_seconds)} long. The clip finder is tuned for videos of about 20 minutes.</div>` : ""}
-      ` : ""}
-      ${vUp ? uploadPanelHtml(vUp) : `
-        <label class="btn ${v ? "" : "primary"} block">
-          ${v ? "Replace video" : "Choose video"}
-          <input type="file" accept="${VIDEO_ACCEPT}" class="visually-hidden" data-pick="video">
-        </label>
-        ${v ? "" : `<p class="small muted" style="margin:0">Tip: choose <strong>Browse → Files</strong> rather than the Photos library.
-          Photos can shrink the video before it uploads.</p>`}
-      `}
-    </section>
+    ${sourceSectionHtml(p)}
 
     <section class="card stack">
       <div>
@@ -604,7 +584,7 @@ function renderProject(p) {
     <section class="card">
       <div class="step-label">Status</div>
       <ul class="checklist">
-        <li class="${p.has_video ? "done" : "todo"}"><span class="mark">${p.has_video ? "✓" : "○"}</span>Video uploaded</li>
+        <li class="${p.has_video ? "done" : "todo"}"><span class="mark">${p.has_video ? "✓" : "○"}</span>Source video added</li>
         <li class="${p.has_brief ? "done" : "todo"}"><span class="mark">${p.has_brief ? "✓" : "○"}</span>Campaign brief added</li>
         <li class="todo"><span class="mark">○</span><span>Find 5 moments <span class="muted small">(coming in a later phase)</span></span></li>
       </ul>
@@ -661,6 +641,7 @@ function renderProject(p) {
 
   document.getElementById("delete").addEventListener("click", async () => {
     if (!confirm(`Delete "${p.name}" and its uploaded files? This can't be undone.`)) return;
+    stopImportWatch();
     for (const k of ["video", "brief"]) {
       const up = uploads.get(`${p.id}:${k}`);
       if (up) await up.cancel();
@@ -672,7 +653,355 @@ function renderProject(p) {
     } catch (e) { toast(e.message, true); }
   });
 
+  bindSource(p);
   mountUploads(app);
+}
+
+// ------------------------------------------------------- source video (Step 1)
+
+const SOURCE_NAMES = { direct: "a direct link", dropbox: "Dropbox", google_drive: "Google Drive" };
+const TAB_KEY = "clipper-source-tab";
+
+function getTab() {
+  try { return localStorage.getItem(TAB_KEY) === "link" ? "link" : "upload"; } catch { return "upload"; }
+}
+function setTab(t) { try { localStorage.setItem(TAB_KEY, t); } catch { /* ignore */ } }
+
+function videoHtml(p) {
+  const v = p.video;
+  const d = v.duration_seconds;
+  const durWarn = d && (d < 5 * 60 || d > 30 * 60);
+  const src = v.source
+    ? `${esc(v.source_label)} · permission confirmed ${esc(fmtDate(v.source.permission_confirmed_at))}` : "";
+  return `
+    <video id="player" controls playsinline preload="metadata" src="/api/projects/${esc(p.id)}/video?t=${Math.round(v.uploaded_at * 1000)}"></video>
+    <div class="small muted" id="video-info">${esc(v.original_name)} · ${fmtBytes(v.size)} · ${d ? fmtDuration(d) : "length shown after you play it"}</div>
+    ${src ? `<div class="small muted" style="margin-top:2px">${src}</div>` : ""}
+    ${durWarn ? `<div class="notice warn">This video is ${fmtDuration(d)} long. The clip finder is tuned for videos of about 20 minutes.</div>` : ""}`;
+}
+
+function youtubeGuideHtml(y) {
+  const studio = `https://studio.youtube.com/video/${encodeURIComponent(y.video_id)}/edit`;
+  return `
+    <div class="notice warn"><strong>YouTube videos can't be imported automatically.</strong>
+      YouTube's terms only allow downloads through YouTube's own features, so this app never
+      downloads from YouTube. Get the authorised video file in one of these ways:</div>
+    <details class="guide"><summary>It's my own video or livestream</summary>
+      <ol>
+        <li>Open <a href="${esc(studio)}" target="_blank" rel="noopener noreferrer">this video in YouTube Studio</a>.</li>
+        <li>Tap <strong>⋮</strong> (Options) → <strong>Download</strong>. If you don't see it, tap <strong>aA</strong> in Safari's address bar → <strong>Request Desktop Website</strong>, or use a computer.</li>
+        <li>The file goes to the Files app (Downloads). Come back here, tick the permission box, choose <strong>Upload file</strong> and select it.</li>
+      </ol>
+      <p class="small muted">Finished livestreams download the same way. Use Wi-Fi: the file passes through your phone.</p>
+    </details>
+    <details class="guide"><summary>It's the campaign's video</summary>
+      <ol>
+        <li>Open the campaign on Whop and find its source files or content link (often Google Drive or Dropbox).</li>
+        <li>Copy that link, choose <strong>Paste link</strong> below, paste it and tap <strong>Check link</strong>.</li>
+      </ol>
+      <p class="small muted">Google Drive files must be shared as “Anyone with the link”.</p>
+    </details>
+    <details class="guide"><summary>Someone else gave me permission</summary>
+      <p>Ask the owner to send you the original file as a Google Drive or Dropbox link, then paste it under
+        <strong>Paste link</strong>. Their permission covers copyright, but YouTube's terms still don't allow
+        other apps to download from YouTube.</p>
+    </details>`;
+}
+
+function ytRefHtml(p) {
+  const y = p.youtube_reference;
+  const tags = [y.channel || "Channel not available", y.is_live ? "livestream" : "", y.is_short ? "Short" : ""]
+    .filter(Boolean).map(esc).join(" · ");
+  return `
+    <div class="yt-ref stack" id="yt-ref">
+      <div class="step-label">Original YouTube video · saved as reference</div>
+      <a class="yt-card" href="${esc(y.canonical_url)}" target="_blank" rel="noopener noreferrer">
+        <img src="${esc(y.thumbnail_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
+        <span><strong>${esc(y.title || "YouTube video")}</strong><span class="small muted">${tags}</span></span>
+      </a>
+      ${y.message ? `<p class="small muted" style="margin:0">${esc(y.message)}</p>` : ""}
+      ${p.has_video
+        ? `<p class="small muted" style="margin:0">Clips will be made from your uploaded or imported file, not from YouTube.</p>`
+        : youtubeGuideHtml(y)}
+      <div><button class="btn small danger" id="rm-yt">Remove YouTube link</button></div>
+    </div>`;
+}
+
+function lastImportErrorHtml(p) {
+  const j = p.last_import;
+  if (p.active_import || !j || j.status !== "error") return "";
+  if (Date.now() / 1000 - j.updated_at > 1800) return "";
+  try { if (sessionStorage.getItem(`dismiss-import:${j.id}`)) return ""; } catch { /* ignore */ }
+  return `<div class="notice err" id="import-error"><strong>Import failed.</strong> ${esc(j.error)}
+    <div style="margin-top:8px"><button class="btn small" data-dismiss-import="${esc(j.id)}">OK</button></div></div>`;
+}
+
+function importPanelHtml(job) {
+  const pct = job.size ? Math.min(100, Math.floor((job.received / job.size) * 100)) : null;
+  return `
+    <div class="upload-box" id="import-box">
+      <div class="row spread">
+        <strong class="small" style="overflow-wrap:anywhere" data-f="name">${esc(job.filename || `Link from ${job.source_name}`)}</strong>
+        <span class="small muted" data-f="pct">${pct == null ? "" : pct + "%"}</span>
+      </div>
+      <div class="meter${pct == null ? " indeterminate" : ""}" style="margin-top:8px"><div data-f="bar" style="width:${pct || 0}%"></div></div>
+      <div class="upload-stats"><span data-f="bytes">${importBytes(job)}</span><span data-f="speed"></span></div>
+      <p class="small muted" data-f="msg" style="margin:6px 0 0">${importMessage(job)}</p>
+      <div class="row" style="margin-top:10px"><button class="btn small danger" id="cancel-import">Cancel import</button></div>
+    </div>`;
+}
+
+function importBytes(job) {
+  return job.status === "checking" ? "" : `${fmtBytes(job.received)}${job.size ? " of " + fmtBytes(job.size) : ""}`;
+}
+
+function importMessage(job) {
+  if (job.status === "checking") return "Checking the link…";
+  return "Importing on the server. You can lock your phone or leave this page; it keeps going.";
+}
+
+function sourceSectionHtml(p) {
+  const v = p.video;
+  const vUp = uploads.get(`${p.id}:video`);
+  const tab = getTab();
+  let body;
+  if (vUp) body = uploadPanelHtml(vUp);
+  else if (p.active_import) body = importPanelHtml(p.active_import);
+  else body = `
+    <div class="tabs" role="tablist" aria-label="How to add the video">
+      <button type="button" role="tab" class="tab" id="tab-upload" aria-selected="${tab === "upload"}" data-tab="upload">Upload file</button>
+      <button type="button" role="tab" class="tab" id="tab-link" aria-selected="${tab === "link"}" data-tab="link">Paste link</button>
+    </div>
+    <label class="check" id="perm-label">
+      <input type="checkbox" id="perm">
+      <span>I own this video or have permission to use it for this campaign.</span>
+    </label>
+    <div data-panel="upload" role="tabpanel" aria-labelledby="tab-upload" ${tab === "upload" ? "" : "hidden"}>
+      <button type="button" class="btn ${v ? "" : "primary"} block" id="pick-video">${v ? "Replace video" : "Choose video file"}</button>
+      <input type="file" accept="${VIDEO_ACCEPT}" class="visually-hidden" id="video-file" tabindex="-1" aria-hidden="true">
+      <p class="small muted" style="margin:8px 0 0">MP4 or MOV, up to 8 GB. Tip: choose <strong>Browse → Files</strong>
+        rather than the Photos library, which can shrink the video before upload.</p>
+    </div>
+    <div data-panel="link" role="tabpanel" aria-labelledby="tab-link" ${tab === "link" ? "" : "hidden"}>
+      <label class="field" for="link-input">Video link</label>
+      <input id="link-input" type="url" inputmode="url" autocomplete="off" autocapitalize="off"
+             autocorrect="off" spellcheck="false" placeholder="YouTube, Google Drive, Dropbox or .mp4 link">
+      <div class="row" style="margin-top:8px">
+        <button type="button" class="btn small" id="paste-link">Paste</button>
+        <button type="button" class="btn small primary" id="check-link">Check link</button>
+      </div>
+      <p class="small muted" style="margin:8px 0 0">Direct MP4/MOV, Dropbox and public Google Drive links are imported
+        by the server. YouTube links are identified and saved as a reference, never downloaded.</p>
+      <div id="link-result" class="stack" style="margin-top:10px" aria-live="polite"></div>
+    </div>`;
+  return `
+    <section class="card stack" id="source">
+      <div>
+        <div class="step-label">Step 1</div>
+        <h2>Source video</h2>
+        <p class="small muted">About 20 minutes, that you own or have permission to use.</p>
+      </div>
+      ${v ? videoHtml(p) : ""}
+      ${p.youtube_reference ? ytRefHtml(p) : ""}
+      ${lastImportErrorHtml(p)}
+      ${body}
+    </section>`;
+}
+
+function needPermission() {
+  const label = document.getElementById("perm-label");
+  toast("Tick the permission box first.", true);
+  if (label) {
+    label.classList.add("attention");
+    label.scrollIntoView({ behavior: "smooth", block: "center" });
+    setTimeout(() => label.classList.remove("attention"), 2500);
+  }
+}
+
+function fileFoundHtml(res) {
+  const f = res.file;
+  const header = f.needs_confirmation
+    ? `<div class="notice ok"><strong>✓ Google Drive file found</strong><br>
+        <span class="small">Google needs your confirmation before it releases large files.</span></div>`
+    : `<div class="notice ok"><strong>✓ Video file found</strong><br>
+        <span class="small" style="overflow-wrap:anywhere">${esc(f.filename)} · ${f.size ? fmtBytes(f.size) : "size unknown"} · from ${esc(SOURCE_NAMES[res.kind] || "a link")}</span></div>`;
+  return `
+    ${header}
+    ${f.size && f.size > 8 * 1024 ** 3 ? `<div class="notice err">This file is larger than the 8 GB limit.</div>` : ""}
+    ${!f.needs_confirmation && !f.resumable ? `<p class="small muted" style="margin:0">This website doesn't support resuming, so if the import is interrupted it starts again.</p>` : ""}
+    ${f.needs_confirmation ? `
+      <div class="notice warn">${esc(f.confirmation_message)}</div>
+      <label class="check"><input type="checkbox" id="dl-anyway"><span><strong>Download anyway.</strong> I trust where this file came from.</span></label>` : ""}
+    <button type="button" class="btn primary block" id="start-import">Import video</button>`;
+}
+
+async function checkLink(p) {
+  const input = document.getElementById("link-input");
+  const out = document.getElementById("link-result");
+  const btn = document.getElementById("check-link");
+  const url = input.value.trim();
+  if (!url) { out.innerHTML = `<div class="notice err">Paste a link first.</div>`; return; }
+  btn.disabled = true;
+  out.innerHTML = `<p class="small muted" style="margin:0">Checking the link…</p>`;
+  try {
+    const res = await api("POST", `/api/projects/${p.id}/check-link`, { url });
+    if (res.kind === "youtube") {
+      toast("YouTube video identified and saved as reference");
+      renderProject(res.project);
+      const ref = document.getElementById("yt-ref");
+      if (ref) ref.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    out.innerHTML = fileFoundHtml(res);
+    document.getElementById("start-import").addEventListener("click", () => startImport(p, res));
+  } catch (e) {
+    out.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function startImport(p, res) {
+  if (!document.getElementById("perm").checked) return needPermission();
+  const needs = res.file.needs_confirmation;
+  if (needs && !document.getElementById("dl-anyway").checked) {
+    toast("Tick “Download anyway” to continue, or upload the file instead.", true);
+    return;
+  }
+  const btn = document.getElementById("start-import");
+  btn.disabled = true;
+  try {
+    const job = await api("POST", `/api/projects/${p.id}/imports`, {
+      url: res.url, permission_confirmed: true, download_anyway: !!needs,
+    });
+    // Show the progress panel straight away and follow the import until it ends.
+    renderProject({ ...p, active_import: job });
+  } catch (e) {
+    btn.disabled = false;
+    document.getElementById("link-result").insertAdjacentHTML("beforeend",
+      `<div class="notice err">${esc(e.message)}</div>`);
+  }
+}
+
+let importTimer = null;
+function stopImportWatch() { clearTimeout(importTimer); importTimer = null; }
+
+function watchImport(pid, jobId) {
+  stopImportWatch();
+  const samples = [];
+  const tick = async () => {
+    if (location.hash !== `#/p/${pid}`) return stopImportWatch();
+    const box = document.getElementById("import-box");
+    let job;
+    try {
+      job = await api("GET", `/api/imports/${jobId}`);
+    } catch (e) {
+      if (box) box.querySelector('[data-f="msg"]').textContent = "Can't reach the server right now. Retrying…";
+      importTimer = setTimeout(tick, 3000);
+      return;
+    }
+    if (job.status === "done") { stopImportWatch(); toast("Video imported ✓"); return loadProject(pid); }
+    if (job.status === "error" || job.status === "cancelled") {
+      stopImportWatch();
+      if (job.status === "cancelled") toast("Import cancelled");
+      return loadProject(pid);
+    }
+    if (box) {
+      const now = Date.now();
+      samples.push([now, job.received]);
+      while (samples.length > 2 && now - samples[0][0] > 15000) samples.shift();
+      const [t0, r0] = samples[0];
+      const speed = now > t0 ? (job.received - r0) / ((now - t0) / 1000) : 0;
+      const pct = job.size ? Math.min(100, (job.received / job.size) * 100) : null;
+      box.querySelector('[data-f="name"]').textContent = job.filename || `Link from ${job.source_name}`;
+      box.querySelector('[data-f="pct"]').textContent = pct == null ? "" : `${Math.floor(pct)}%`;
+      box.querySelector(".meter").classList.toggle("indeterminate", pct == null);
+      box.querySelector('[data-f="bar"]').style.width = `${pct || 0}%`;
+      box.querySelector('[data-f="bytes"]').textContent = importBytes(job);
+      box.querySelector('[data-f="speed"]').textContent = speed > 0
+        ? `${fmtBytes(speed)}/s${job.size ? " · " + fmtEta((job.size - job.received) / speed) : ""}` : "";
+      box.querySelector('[data-f="msg"]').textContent = importMessage(job);
+    }
+    importTimer = setTimeout(tick, 1000);
+  };
+  importTimer = setTimeout(tick, 500);
+}
+
+function bindSource(p) {
+  // tabs
+  app.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
+    const t = b.dataset.tab;
+    setTab(t);
+    app.querySelectorAll("[data-tab]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    app.querySelectorAll("[data-panel]").forEach((panel) => { panel.hidden = panel.dataset.panel !== t; });
+  }));
+
+  // upload: permission first, then the file picker
+  const pick = document.getElementById("pick-video");
+  const fileInput = document.getElementById("video-file");
+  if (pick) pick.addEventListener("click", () => {
+    if (!document.getElementById("perm").checked) return needPermission();
+    fileInput.value = "";
+    fileInput.click();
+  });
+  if (fileInput) fileInput.addEventListener("change", () => {
+    const file = fileInput.files && fileInput.files[0];
+    if (file) beginUpload(p.id, "video", file);
+  });
+
+  // link
+  const input = document.getElementById("link-input");
+  if (input) {
+    input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); checkLink(p); } });
+    input.addEventListener("input", () => { document.getElementById("link-result").innerHTML = ""; });
+    document.getElementById("check-link").addEventListener("click", () => checkLink(p));
+    document.getElementById("paste-link").addEventListener("click", async () => {
+      try {
+        const text = await navigator.clipboard.readText();
+        if (text) { input.value = text.trim(); checkLink(p); }
+      } catch {
+        input.focus();
+        toast("Long-press the link box and tap Paste.");
+      }
+    });
+  }
+
+  // YouTube reference
+  const rmYt = document.getElementById("rm-yt");
+  if (rmYt) rmYt.addEventListener("click", async () => {
+    if (!confirm("Remove the saved YouTube link from this project?")) return;
+    try { renderProject(await api("DELETE", `/api/projects/${p.id}/youtube`)); }
+    catch (e) { toast(e.message, true); }
+  });
+
+  // import progress / errors
+  const dismiss = app.querySelector("[data-dismiss-import]");
+  if (dismiss) dismiss.addEventListener("click", () => {
+    try { sessionStorage.setItem(`dismiss-import:${dismiss.dataset.dismissImport}`, "1"); } catch { /* ignore */ }
+    document.getElementById("import-error").remove();
+  });
+  if (p.active_import) {
+    document.getElementById("cancel-import").addEventListener("click", async (e) => {
+      if (!confirm("Cancel this import?")) return;
+      e.target.disabled = true;
+      try { await api("DELETE", `/api/imports/${p.active_import.id}`); }
+      catch (err) { toast(err.message, true); e.target.disabled = false; }
+    });
+    watchImport(p.id, p.active_import.id);
+  }
+
+  // The phone reads an imported video's length and saves it.
+  const player = document.getElementById("player");
+  if (player && p.video && !p.video.duration_seconds) {
+    player.addEventListener("loadedmetadata", async () => {
+      if (!isFinite(player.duration) || player.duration <= 0) return;
+      try {
+        const np = await api("PATCH", `/api/projects/${p.id}`, { video_duration_seconds: player.duration });
+        const info = document.getElementById("video-info");
+        if (info) info.textContent = `${np.video.original_name} · ${fmtBytes(np.video.size)} · ${fmtDuration(np.video.duration_seconds)}`;
+      } catch { /* not important */ }
+    }, { once: true });
+  }
 }
 
 // ------------------------------------------------------------------ router

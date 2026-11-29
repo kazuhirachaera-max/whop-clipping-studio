@@ -19,6 +19,9 @@ class Config:
     max_chunk_bytes: int = 16 * MB     # hard cap the server accepts per request
     disk_reserve_bytes: int = 500 * MB  # always leave this much disk free
     stale_upload_hours: int = 48
+    net_timeout: float = 30.0          # seconds to wait on a remote website
+    # Only for local testing: lets link imports reach this computer / private networks.
+    allow_private_urls: bool = False
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -28,4 +31,5 @@ class Config:
             host=os.environ.get("CLIPPER_HOST", "0.0.0.0"),
             port=int(os.environ.get("PORT", "8000")),
             max_video_bytes=int(float(os.environ.get("CLIPPER_MAX_VIDEO_GB", "8")) * GB),
+            allow_private_urls=os.environ.get("CLIPPER_ALLOW_PRIVATE_URLS") == "1",
         )

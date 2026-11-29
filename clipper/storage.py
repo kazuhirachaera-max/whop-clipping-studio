@@ -47,6 +47,16 @@ MIME_TYPES = {
     ".md": "text/plain; charset=utf-8",
 }
 
+PERMISSION_MESSAGE = ("Please tick the box to confirm you own this video or have permission "
+                      "to use it for this campaign.")
+
+SOURCE_LABELS = {
+    "upload": "Uploaded from your device",
+    "direct": "Imported from a direct link",
+    "dropbox": "Imported from Dropbox",
+    "google_drive": "Imported from Google Drive",
+}
+
 _ID_RE = re.compile(r"^[a-f0-9]{16}$")
 MAX_NAME_LEN = 120
 MAX_BRIEF_TEXT_LEN = 50_000
@@ -181,6 +191,10 @@ class Store:
         p["has_brief"] = has_brief
         p["ready"] = p["has_video"] and has_brief
         p["content_type_label"] = CONTENT_TYPES.get(p.get("content_type"), "General")
+        p.setdefault("youtube_reference", None)
+        if p.get("video") and p["video"].get("source"):
+            p["video"] = {**p["video"], "source_label":
+                          SOURCE_LABELS.get(p["video"]["source"].get("type"), "Added")}
         return p
 
     def create_project(self, fields: dict) -> dict:
@@ -217,10 +231,34 @@ class Store:
         return self._public(self._load(project_id))
 
     def update_project(self, project_id: str, fields: dict) -> dict:
+        duration = fields.pop("video_duration_seconds", None) if isinstance(fields, dict) else None
         clean = self._clean_fields(fields, partial=True)
         with self._lock:
             project = self._load(project_id)
             project.update(clean)
+            if duration is not None:
+                # The phone reads the length of an imported video and reports it back.
+                try:
+                    duration = float(duration)
+                except (TypeError, ValueError):
+                    raise StoreError(400, "Invalid video length.")
+                if not project.get("video") or not (0 < duration < 7 * 24 * 3600):
+                    raise StoreError(400, "Invalid video length.")
+                project["video"]["duration_seconds"] = round(duration, 2)
+            self._save(project)
+        return self._public(project)
+
+    def set_youtube_reference(self, project_id: str, reference: dict) -> dict:
+        with self._lock:
+            project = self._load(project_id)
+            project["youtube_reference"] = {**reference, "saved_at": _now()}
+            self._save(project)
+        return self._public(project)
+
+    def remove_youtube_reference(self, project_id: str) -> dict:
+        with self._lock:
+            project = self._load(project_id)
+            project["youtube_reference"] = None
             self._save(project)
         return self._public(project)
 
@@ -278,6 +316,8 @@ class Store:
             raise StoreError(400, "Upload kind must be 'video' or 'brief'.")
         filename = os.path.basename(str(fields.get("filename") or "")).strip()
         ext = Path(filename).suffix.lower()
+        if kind == "video" and fields.get("permission_confirmed") is not True:
+            raise StoreError(400, PERMISSION_MESSAGE)
         allowed = VIDEO_EXTENSIONS if kind == "video" else BRIEF_EXTENSIONS
         if ext not in allowed:
             nice = ", ".join(sorted(e.lstrip(".").upper() for e in allowed))
@@ -318,6 +358,8 @@ class Store:
             "duration_seconds": duration,
             "created_at": _now(),
         }
+        if kind == "video":
+            meta["permission_confirmed_at"] = _now()
         meta_path, part_path = self._upload_paths(upload_id)
         with self._lock:
             part_path.touch()
@@ -382,24 +424,43 @@ class Store:
             self._upload_paths(meta["id"])[0].unlink(missing_ok=True)
             raise StoreError(422, "That file doesn't look like a valid "
                              f"{meta['ext'].lstrip('.').upper()} file.")
-        project = self._load(meta["project_id"])
-        pdir = self._project_dir(meta["project_id"])
-        key = "video" if meta["kind"] == "video" else "brief_file"
-        stored_name = ("video" if meta["kind"] == "video" else "brief") + meta["ext"]
+        extra = {}
+        if meta["kind"] == "video":
+            extra = {"duration_seconds": meta.get("duration_seconds"),
+                     "source": {"type": "upload",
+                                "permission_confirmed_at": meta.get("permission_confirmed_at")}}
+        return self._attach(meta["project_id"], meta["kind"], meta["ext"],
+                            meta["filename"], meta["size"], part_path, extra)
+
+    def _attach(self, project_id: str, kind: str, ext: str, original_name: str,
+                size: int, src_path: Path, extra: dict) -> dict:
+        """Move a finished file into the project, replacing any previous one."""
+        project = self._load(project_id)
+        pdir = self._project_dir(project_id)
+        key = "video" if kind == "video" else "brief_file"
+        stored_name = ("video" if kind == "video" else "brief") + ext
         old = project.get(key)
         if old:
             (pdir / old["stored_name"]).unlink(missing_ok=True)
-        os.replace(part_path, pdir / stored_name)
+        os.replace(src_path, pdir / stored_name)
         project[key] = {
-            "original_name": meta["filename"],
+            "original_name": original_name,
             "stored_name": stored_name,
-            "size": meta["size"],
+            "size": size,
             "uploaded_at": _now(),
+            **extra,
         }
-        if meta["kind"] == "video":
-            project[key]["duration_seconds"] = meta.get("duration_seconds")
         self._save(project)
         return project
+
+    def attach_imported_video(self, project_id: str, src_path: Path, ext: str,
+                              original_name: str, source: dict) -> dict:
+        """Used by link imports once the whole file is on disk and checked."""
+        with self._lock:
+            size = src_path.stat().st_size
+            project = self._attach(project_id, "video", ext, original_name, size, src_path,
+                                   {"duration_seconds": None, "source": source})
+        return self._public(project)
 
     def cancel_upload(self, upload_id: str) -> None:
         with self._lock:

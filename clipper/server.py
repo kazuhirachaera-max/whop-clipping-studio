@@ -15,6 +15,11 @@ API (all JSON unless noted):
     GET    /api/uploads/<uid>                 how many bytes the server already has
     PUT    /api/uploads/<uid>?offset=N        raw chunk bytes
     DELETE /api/uploads/<uid>
+    POST   /api/projects/<pid>/check-link     {url}  identify YouTube / check a file link
+    DELETE /api/projects/<pid>/youtube        remove the saved YouTube reference
+    POST   /api/projects/<pid>/imports        {url, permission_confirmed, download_anyway?}
+    GET    /api/imports/<iid>                 import progress
+    DELETE /api/imports/<iid>                 cancel an import
 """
 
 from __future__ import annotations
@@ -30,6 +35,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__
 from .config import Config
+from .imports import ImportManager
+from .remote import probe_file, public_probe, parse_link, youtube_lookup
 from .storage import CONTENT_TYPES, Store, StoreError
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -51,6 +58,11 @@ ROUTES = [
     ("GET", r"/api/uploads/(\w+)", "upload_status"),
     ("PUT", r"/api/uploads/(\w+)", "upload_chunk"),
     ("DELETE", r"/api/uploads/(\w+)", "cancel_upload"),
+    ("POST", r"/api/projects/(\w+)/check-link", "check_link"),
+    ("DELETE", r"/api/projects/(\w+)/youtube", "delete_youtube"),
+    ("POST", r"/api/projects/(\w+)/imports", "start_import"),
+    ("GET", r"/api/imports/(\w+)", "import_status"),
+    ("DELETE", r"/api/imports/(\w+)", "cancel_import"),
 ]
 COMPILED = [(m, re.compile(f"^{p}$"), h) for m, p, h in ROUTES]
 
@@ -59,6 +71,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = f"WhopClippingStudio/{__version__}"
     protocol_version = "HTTP/1.1"
     store: Store  # set by make_server()
+    imports: ImportManager
     timeout = 60  # seconds of silence before a dead phone connection is dropped
 
     def handle(self):
@@ -238,13 +251,20 @@ class Handler(BaseHTTPRequestHandler):
     def h_create_project(self):
         self._json(self.store.create_project(self._read_json()), 201)
 
+    def _with_imports(self, project: dict) -> dict:
+        project["active_import"] = self.imports.active_for(project["id"])
+        project["last_import"] = self.imports.latest_for(project["id"])
+        return project
+
     def h_get_project(self, pid):
-        self._json(self.store.get_project(pid))
+        self._json(self._with_imports(self.store.get_project(pid)))
 
     def h_update_project(self, pid):
-        self._json(self.store.update_project(pid, self._read_json()))
+        self._json(self._with_imports(self.store.update_project(pid, self._read_json())))
 
     def h_delete_project(self, pid):
+        self.store.get_project(pid)  # 404 first
+        self.imports.cancel_for_project(pid)
         self.store.delete_project(pid)
         self._json({"deleted": True})
 
@@ -282,6 +302,31 @@ class Handler(BaseHTTPRequestHandler):
         self.store.cancel_upload(uid)
         self._json({"cancelled": True})
 
+    def h_check_link(self, pid):
+        self.store.get_project(pid)
+        info = parse_link(self._read_json().get("url"))
+        fetcher = self.imports.fetcher()
+        if info["kind"] == "youtube":
+            # Identify only. YouTube videos are never downloaded.
+            ref = youtube_lookup(fetcher, info)
+            project = self.store.set_youtube_reference(pid, ref)
+            return self._json({"kind": "youtube", "youtube": ref,
+                               "project": self._with_imports(project)})
+        probe = probe_file(fetcher, info, download_anyway=False)
+        self._json({"kind": info["kind"], "url": info["url"], "file": public_probe(probe)})
+
+    def h_delete_youtube(self, pid):
+        self._json(self._with_imports(self.store.remove_youtube_reference(pid)))
+
+    def h_start_import(self, pid):
+        self._json(self.imports.start(pid, self._read_json()), 201)
+
+    def h_import_status(self, iid):
+        self._json(self.imports.get(iid))
+
+    def h_cancel_import(self, iid):
+        self._json(self.imports.cancel(iid))
+
     def _counting_reader(self):
         handler = self
 
@@ -300,7 +345,8 @@ def make_server(config: Config) -> ThreadingHTTPServer:
     if removed:
         sys.stderr.write(f"Removed {removed} unfinished upload(s) older than "
                          f"{config.stale_upload_hours}h.\n")
-    handler = type("BoundHandler", (Handler,), {"store": store})
+    imports = ImportManager(store, config)
+    handler = type("BoundHandler", (Handler,), {"store": store, "imports": imports})
     server = ThreadingHTTPServer((config.host, config.port), handler)
     server.daemon_threads = True
     return server
