@@ -40,9 +40,9 @@ class ImportManager:
         self.lock = threading.RLock()
         self._recover()
 
-    def fetcher(self) -> Fetcher:
+    def fetcher(self, timeout: float | None = None) -> Fetcher:
         return Fetcher(allow_private=self.config.allow_private_urls,
-                       timeout=self.config.net_timeout)
+                       timeout=timeout or self.config.net_timeout)
 
     # ----------------------------------------------------------- bookkeeping
 

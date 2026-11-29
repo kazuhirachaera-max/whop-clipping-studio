@@ -26,6 +26,7 @@ import json
 import re
 import socket
 import ssl
+import time
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, quote, unquote, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -227,13 +228,27 @@ def ip_is_public(ip: str) -> bool:
     return addr.is_global and not addr.is_multicast
 
 
+CONNECT_TIMEOUT = 8.0  # per address; a dead address must not eat the whole wait
+
+
+def order_addresses(ips: list[str]) -> list[str]:
+    """IPv4 first: many cloud machines (including Codespaces) have no IPv6 route."""
+    return sorted(dict.fromkeys(ips), key=lambda ip: ":" in ip)
+
+
+def _connect(ip, port, timeout):
+    sock = socket.create_connection((ip, port), min(timeout, CONNECT_TIMEOUT))
+    sock.settimeout(timeout)
+    return sock
+
+
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     def __init__(self, host, port, ip, timeout):
         super().__init__(host, port, timeout=timeout)
         self._ip = ip
 
     def connect(self):
-        self.sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self.sock = _connect(self._ip, self.port, self.timeout)
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -242,7 +257,7 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self._ip = ip
 
     def connect(self):
-        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        sock = _connect(self._ip, self.port, self.timeout)
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
@@ -260,7 +275,7 @@ class Fetcher:
         except (socket.gaierror, UnicodeError):
             raise LinkError("Couldn't find that website. Check the link is complete and "
                             "typed correctly.", 502)
-        ips = list(dict.fromkeys(info[4][0] for info in infos))
+        ips = order_addresses([info[4][0] for info in infos])
         if not ips:
             raise LinkError("Couldn't find that website.", 502)
         if not self.allow_private and not all(ip_is_public(ip) for ip in ips):
@@ -280,7 +295,7 @@ class Fetcher:
             port = parts.port or (443 if scheme == "https" else 80)
             ips = self._resolve(host, port)
             conn, last_error = None, None
-            for ip in ips[:4]:
+            for ip in ips[:8]:
                 try:
                     if scheme == "https":
                         conn = _PinnedHTTPSConnection(host, port, ip, self.timeout, self.ssl_context)
@@ -294,7 +309,8 @@ class Fetcher:
                 except OSError as e:
                     last_error, conn = e, None
             if conn is None:
-                raise TransientError(f"Couldn't connect to {host}: {last_error}")
+                kind = "timed out" if isinstance(last_error, TimeoutError) else str(last_error)
+                raise TransientError(f"Couldn't connect to {host} ({kind})")
             target = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
             if parts.query:
                 target += "?" + quote(parts.query, safe="/%:@!$&'()*+,;=-._~?")
@@ -521,7 +537,12 @@ def public_probe(result: dict) -> dict:
 # ---------------------------------------------------------------- YouTube (identify only)
 
 def youtube_lookup(fetcher: Fetcher, info: dict) -> dict:
-    """Identify a YouTube video with the public oEmbed endpoint. Never downloads video."""
+    """Identify a YouTube video with the public oEmbed endpoint. Never downloads video.
+
+    Only a clear "not found" answer from YouTube is reported as not found. Network
+    problems, timeouts, blocks, rate limits and unexpected answers keep the link saved
+    as "unverified", with `lookup` explaining exactly what happened.
+    """
     ref = {
         "url": info["url"],
         "canonical_url": info["canonical_url"],
@@ -533,43 +554,76 @@ def youtube_lookup(fetcher: Fetcher, info: dict) -> dict:
         "channel_url": None,
         "thumbnail_url": f"https://i.ytimg.com/vi/{info['video_id']}/hqdefault.jpg",
         "status": "unverified",
-        "message": "Couldn't reach YouTube to check this video right now. The link is saved; "
-                   "check it again later.",
+        "message": None,
+        "lookup": None,
+        "checked_at": time.time(),
     }
+
+    def unverified(message: str, lookup: str) -> dict:
+        ref.update(status="unverified", lookup=lookup,
+                   message=message + " The link is saved; tap “Check again” later.")
+        return ref
+
     try:
         resp = fetcher.open(OEMBED_URL.format(url=quote(info["canonical_url"], safe="")),
                             max_redirects=3)
-    except (LinkError, TransientError):
-        return ref
+    except LinkError as e:
+        return unverified("Couldn't reach YouTube to check this video.", f"Network: {e.message}")
+    except TransientError as e:
+        text = str(e)
+        if "timed out" in text:
+            return unverified("YouTube didn't answer in time.", f"Network: {text}")
+        return unverified("Couldn't reach YouTube to check this video.", f"Network: {text}")
     try:
         status = resp.status
+        ctype = (resp.getheader("Content-Type") or "").split(";")[0].strip().lower()
+        final_host = (urlsplit(resp.final_url).hostname or "").lower()
         body = resp.read(64 * 1024)
-    except (OSError, http.client.HTTPException):
-        return ref
+    except (TimeoutError, socket.timeout):
+        return unverified("YouTube didn't answer in time.", "Network: timed out reading the answer")
+    except (OSError, http.client.HTTPException) as e:
+        return unverified("The connection to YouTube broke.", f"Network: {e}")
     finally:
         close_response(resp)
+
+    where = f"YouTube oEmbed answered HTTP {status}"
+    if status == 200:
+        try:
+            data = json.loads(body.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError
+        except (UnicodeDecodeError, ValueError):
+            hint = " from a cookie-consent page" if "consent" in final_host else ""
+            return unverified(
+                "YouTube sent a web page instead of the video details (in some regions this "
+                "is its cookie-consent page).",
+                f"{where} with {ctype or 'unknown content'}{hint}, not JSON")
+        ref["title"] = str(data.get("title") or "")[:300] or None
+        ref["channel"] = str(data.get("author_name") or "")[:200] or None
+        channel_url = str(data.get("author_url") or "")
+        if re.match(r"^https://(www\.)?youtube\.com/", channel_url):
+            ref["channel_url"] = channel_url
+        thumb = str(data.get("thumbnail_url") or "")
+        if re.match(r"^https://i\d?\.ytimg\.com/", thumb):
+            ref["thumbnail_url"] = thumb
+        ref.update(status="ok", message=None, lookup=f"{where} with the video details")
+        return ref
     if status in (400, 404):
-        raise LinkError("YouTube says this video doesn't exist or has been removed. "
-                        "Check the link.", 404)
-    if status in (401, 403):
-        ref["status"] = "restricted"
-        ref["message"] = ("YouTube won't share details for this video. It may be private, "
-                          "or its owner has turned off embedding.")
+        raise LinkError(
+            "YouTube says it can't find this video. It may be private or deleted, or the link "
+            "may be incomplete. Copy it again with YouTube's Share → Copy link.", 404,
+            details=where)
+    if status == 401:
+        ref.update(status="restricted", lookup=where,
+                   message="YouTube won't share details for this video: its owner has turned "
+                           "off embedding, or the video is private.")
         return ref
-    if status != 200:
-        return ref
-    try:
-        data = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        return ref
-    ref["title"] = str(data.get("title") or "")[:300] or None
-    ref["channel"] = str(data.get("author_name") or "")[:200] or None
-    channel_url = str(data.get("author_url") or "")
-    if re.match(r"^https://(www\.)?youtube\.com/", channel_url):
-        ref["channel_url"] = channel_url
-    thumb = str(data.get("thumbnail_url") or "")
-    if re.match(r"^https://i\d?\.ytimg\.com/", thumb):
-        ref["thumbnail_url"] = thumb
-    ref["status"] = "ok"
-    ref["message"] = None
-    return ref
+    if status == 403:
+        return unverified("YouTube refused the lookup. The video may not be public, or YouTube "
+                          "blocked this server's request.", where)
+    if status == 429:
+        return unverified("YouTube is limiting requests from this server right now. Try again "
+                          "in a few minutes.", where)
+    if status >= 500:
+        return unverified("YouTube had a temporary problem.", where)
+    return unverified("YouTube gave an unexpected answer.", where)

@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import os
 import re
 import sys
 from http import HTTPStatus
@@ -40,6 +41,10 @@ from .remote import probe_file, public_probe, parse_link, youtube_lookup
 from .storage import CONTENT_TYPES, Store, StoreError
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+UNKNOWN_ROUTE_MESSAGE = (
+    "The server doesn't recognise this request. It's probably still running an older "
+    "version of Clipping Studio. Restart it: in the Codespaces terminal press Ctrl+C, "
+    "then run: bash scripts/start.sh")
 MAX_JSON_BYTES = 256 * 1024
 
 ROUTES = [
@@ -106,8 +111,12 @@ class Handler(BaseHTTPRequestHandler):
                     path_matched = True
                     if method == self.command:
                         return getattr(self, "h_" + handler)(*m.groups())
-            raise StoreError(405 if path_matched else 404,
-                             "Method not allowed." if path_matched else "Not found.")
+            if path_matched:
+                raise StoreError(405, "Method not allowed.")
+            # An unknown API address almost always means the page is newer than the
+            # running server (code updated with `git pull` but the server not restarted).
+            raise StoreError(404, UNKNOWN_ROUTE_MESSAGE, code="unknown_route",
+                             server_version=__version__)
         except StoreError as e:
             self._drain_body()
             self._json({"error": e.message, **e.extra}, e.status)
@@ -240,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ handlers
 
     def h_health(self):
-        self._json({"ok": True, "version": __version__})
+        self._json({"ok": True, "version": __version__, "pid": os.getpid()})
 
     def h_storage(self):
         self._json(self.store.storage_info())
@@ -305,14 +314,13 @@ class Handler(BaseHTTPRequestHandler):
     def h_check_link(self, pid):
         self.store.get_project(pid)
         info = parse_link(self._read_json().get("url"))
-        fetcher = self.imports.fetcher()
         if info["kind"] == "youtube":
             # Identify only. YouTube videos are never downloaded.
-            ref = youtube_lookup(fetcher, info)
+            ref = youtube_lookup(self.imports.fetcher(self.imports.config.youtube_timeout), info)
             project = self.store.set_youtube_reference(pid, ref)
             return self._json({"kind": "youtube", "youtube": ref,
                                "project": self._with_imports(project)})
-        probe = probe_file(fetcher, info, download_anyway=False)
+        probe = probe_file(self.imports.fetcher(), info, download_anyway=False)
         self._json({"kind": info["kind"], "url": info["url"], "file": public_probe(probe)})
 
     def h_delete_youtube(self, pid):

@@ -43,8 +43,18 @@ Phase 1 uses **only Python's standard library**, so it needs no installs.
    Keep the port **Private**: then only your signed-in GitHub account can open it.
 5. Bookmark that address. It stays the same for this codespace.
 
-If the codespace was already running before you pulled new code, restart the app so it
-picks up the changes: in the terminal press **Ctrl+C**, then run `python3 -m clipper`.
+### Getting updates
+
+When new code is published, open the Codespaces terminal and run:
+
+```bash
+bash scripts/update.sh
+```
+
+It downloads the latest code and restarts the app with it. (If you used `git pull`
+yourself, run `bash scripts/start.sh`: it notices the running app is older and restarts it.)
+If the page and the server ever get out of step, the page shows a **"Restart needed"**
+banner with these instructions.
 
 ## Adding the source video on iPhone
 
@@ -82,6 +92,27 @@ and tick **"I own this video or have permission…"** first.
    - **The campaign's video:** paste the campaign's source-file link (usually Google Drive
      or Dropbox) under **Paste link**.
    - **Someone gave you permission:** ask them for the original file as a Drive/Dropbox link.
+
+## Troubleshooting
+
+**A YouTube link shows "Not found" or "Restart needed".** The app was updated but the old
+server was still running, so it didn't know the new "check link" feature. Run
+`bash scripts/start.sh` in the terminal (or `bash scripts/update.sh`) and reload the page.
+
+**A YouTube link says "unverified" or "restricted".** The link is still saved. The grey
+**Details** line says exactly what happened (for example "YouTube oEmbed answered HTTP 429"
+or "Network: timed out"). Tap **Check again** later. Only when YouTube itself answers
+"not found" does the app say it can't find the video.
+
+**See every step of a link check** (nothing is downloaded):
+
+```bash
+python3 -m clipper.diagnose "https://youtu.be/VIDEO_ID"
+```
+
+It shows whether the app is running and up to date, how the link was read, whether
+YouTube (or the file's website) can be reached, YouTube's raw answer, and what the app
+will display. It works for Dropbox, Google Drive and direct links too.
 
 ## Platform terms and what the app will not do
 
@@ -152,8 +183,10 @@ clipper/            Python server (standard library only)
   storage.py        projects, resumable uploads, permission and source records
   remote.py         link recognition, safe fetching, YouTube identify-only, Drive/Dropbox
   imports.py        background server-side imports with progress and cancel
+  diagnose.py       step-by-step link check for troubleshooting
   web/              the iPhone web app (HTML, CSS, JS, icons)
 tests/              end-to-end tests (real server + a local fake website)
-scripts/start.sh    starts the app in Codespaces
+scripts/start.sh    starts the app (restarts it if an older version is running)
+scripts/update.sh   gets the latest code and restarts the app
 data/               your videos and briefs (not committed to git)
 ```

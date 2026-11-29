@@ -416,7 +416,8 @@ class LinkServerTest(unittest.TestCase):
         self.assertIn("private", res["youtube"]["message"])
         status, res = self.check(pid, "https://www.youtube.com/watch?v=MISSINGvid1")
         self.assertEqual(status, 404)
-        self.assertIn("doesn't exist", res["error"])
+        self.assertIn("can't find this video", res["error"])
+        self.assertEqual(res["details"], "YouTube oEmbed answered HTTP 404")
         with mock.patch.object(remote, "OEMBED_URL", "http://127.0.0.1:1/oembed?url={url}"):
             status, res = self.check(pid, "https://www.youtube.com/live/dQw4w9WgXcQ")
         self.assertEqual((status, res["youtube"]["status"]), (200, "unverified"))

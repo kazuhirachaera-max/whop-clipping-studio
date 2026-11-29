@@ -406,3 +406,13 @@ details.guide li + li { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) {
   .meter.indeterminate > div { animation: none; transform: none; }
 }
+
+.banner {
+  margin: 12px 16px 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warn) 18%, var(--surface));
+  border: 1px solid var(--warn);
+  font-size: 15px;
+}
+@media (min-width: 672px) { .banner { max-width: 608px; margin: 12px auto 0; } }

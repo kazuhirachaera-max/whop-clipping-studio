@@ -1,6 +1,10 @@
 /* Clipping Studio: Phase 1 front end (projects + resumable uploads). No libraries. */
 "use strict";
 
+// Must match clipper/__init__.py (a test checks this).
+const APP_VERSION = "0.2.1";
+const RESTART_HELP = "In the Codespaces terminal press Ctrl+C, then run: bash scripts/start.sh";
+
 const app = document.getElementById("app");
 const CONTENT_TYPES = {
   gaming: "Gaming", gta6: "GTA 6", podcast: "Podcast",
@@ -56,6 +60,20 @@ function toast(msg, isError = false) {
   toastTimer = setTimeout(() => { el.hidden = true; }, isError ? 6000 : 3000);
 }
 
+function showOutdatedBanner(serverVersion) {
+  const el = document.getElementById("banner");
+  el.innerHTML = `<strong>Restart needed.</strong> This page is version ${esc(APP_VERSION)}, but the server is
+    still running ${esc(serverVersion || "an older version")}. ${esc(RESTART_HELP)}, then reload this page.`;
+  el.hidden = false;
+}
+
+async function checkServerVersion() {
+  try {
+    const h = await api("GET", "/api/health");
+    if (h.version !== APP_VERSION) showOutdatedBanner(h.version);
+  } catch { /* connection problems are shown elsewhere */ }
+}
+
 function setConn(ok) {
   const el = document.getElementById("conn");
   el.className = "conn " + (ok ? "ok" : "bad");
@@ -90,6 +108,14 @@ async function api(method, path, body) {
   if (!res.ok) {
     if (data === null && (res.status === 401 || res.status === 403 || res.redirected)) {
       throw new ApiError(res.status, { error: "Not signed in. Reload the page and sign in to GitHub." });
+    }
+    if (data === null) {
+      throw new ApiError(res.status, { error: `The server didn't answer properly (HTTP ${res.status}). Check the Codespace is running, then try again.` });
+    }
+    if (res.status === 404 && (data.code === "unknown_route" || data.error === "Not found.")) {
+      // The page is newer than the running server (code pulled, server not restarted).
+      showOutdatedBanner(data.server_version);
+      throw new ApiError(res.status, { ...data, error: `The server is running an older version of Clipping Studio, so it can't do this yet. ${RESTART_HELP}` });
     }
     throw new ApiError(res.status, data);
   }
@@ -719,7 +745,12 @@ function ytRefHtml(p) {
         <img src="${esc(y.thumbnail_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">
         <span><strong>${esc(y.title || "YouTube video")}</strong><span class="small muted">${tags}</span></span>
       </a>
-      ${y.message ? `<p class="small muted" style="margin:0">${esc(y.message)}</p>` : ""}
+      ${y.status !== "ok" ? `
+        <div class="notice ${y.status === "restricted" ? "warn" : ""}">
+          ${esc(y.message || "This video hasn't been confirmed with YouTube yet.")}
+          ${y.lookup ? `<div class="small muted" style="margin-top:6px">Details: ${esc(y.lookup)}</div>` : ""}
+          <div style="margin-top:8px"><button type="button" class="btn small" id="recheck-yt">Check again</button></div>
+        </div>` : ""}
       ${p.has_video
         ? `<p class="small muted" style="margin:0">Clips will be made from your uploaded or imported file, not from YouTube.</p>`
         : youtubeGuideHtml(y)}
@@ -855,7 +886,8 @@ async function checkLink(p) {
     out.innerHTML = fileFoundHtml(res);
     document.getElementById("start-import").addEventListener("click", () => startImport(p, res));
   } catch (e) {
-    out.innerHTML = `<div class="notice err">${esc(e.message)}</div>`;
+    const details = e.data && e.data.details ? `<div class="small muted" style="margin-top:6px">Details: ${esc(e.data.details)}</div>` : "";
+    out.innerHTML = `<div class="notice err">${esc(e.message)}${details}</div>`;
   } finally {
     btn.disabled = false;
   }
@@ -967,6 +999,20 @@ function bindSource(p) {
   }
 
   // YouTube reference
+  const recheck = document.getElementById("recheck-yt");
+  if (recheck) recheck.addEventListener("click", async () => {
+    recheck.disabled = true;
+    recheck.textContent = "Checking…";
+    try {
+      const res = await api("POST", `/api/projects/${p.id}/check-link`, { url: p.youtube_reference.url });
+      renderProject(res.project);
+      toast(res.youtube.status === "ok" ? "YouTube video confirmed ✓" : "Still couldn't confirm it with YouTube");
+    } catch (e) {
+      toast(e.message, true);
+      recheck.disabled = false;
+      recheck.textContent = "Check again";
+    }
+  });
   const rmYt = document.getElementById("rm-yt");
   if (rmYt) rmYt.addEventListener("click", async () => {
     if (!confirm("Remove the saved YouTube link from this project?")) return;
@@ -1015,5 +1061,5 @@ function route() {
 }
 
 window.addEventListener("hashchange", () => { window.scrollTo(0, 0); route(); });
-api("GET", "/api/health").catch(() => {});
+checkServerVersion();
 route();
