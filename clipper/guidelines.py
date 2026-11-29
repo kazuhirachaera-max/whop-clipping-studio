@@ -27,7 +27,12 @@ DEFAULT_GUIDELINES = [
     ("follow-instructions", "Make sure clips follow the campaign instructions."),
     ("hide-prohibited-logos", "Hide or remove prohibited logos when required."),
     ("no-low-effort", "Avoid rushed or low-effort submissions."),
+    ("t1-audience", "T1 audience required (verify it on the account you post from)."),
+    ("supplied-cutdowns", "Supplied cutdowns are not automatically approved or ready to post: review them first."),
 ]
+# The defaults that existed before 0.3.0-dev.5 (used for files that don't record what was offered).
+ORIGINAL_DEFAULT_IDS = ["quality-over-quantity", "good-audio-video", "no-stealing", "review-content",
+                        "follow-instructions", "hide-prohibited-logos", "no-low-effort"]
 
 
 def valid_guideline_id(gid) -> bool:
@@ -61,8 +66,34 @@ class GuidelineStore:
                 return False
             items = [{"id": gid, "text": text, "enabled": True, "built_in": True}
                      for gid, text in DEFAULT_GUIDELINES]
-            _write_json(self.path, {"schema_version": 1, "items": items})
+            _write_json(self.path, {"schema_version": 1, "items": items,
+                                    "offered": [gid for gid, _ in DEFAULT_GUIDELINES]})
             return True
+
+    def missing_defaults(self) -> list[tuple[str, str]]:
+        """Built-in guidelines that have never been offered to this install."""
+        if not self.path.exists():
+            return []
+        data = _read_json(self.path)
+        offered = set(data.get("offered") or ORIGINAL_DEFAULT_IDS)
+        present = {i["id"] for i in data.get("items", [])}
+        return [(gid, text) for gid, text in DEFAULT_GUIDELINES if gid not in offered and gid not in present]
+
+    def append_missing_defaults(self) -> list[str]:
+        """Append-only: add never-offered built-ins as recommended. Existing items are never
+        edited or removed, and anything the user deleted is never offered again."""
+        with self._lock:
+            missing = self.missing_defaults()
+            data = _read_json(self.path)
+            offered = list(data.get("offered") or ORIGINAL_DEFAULT_IDS)
+            items = data.get("items", [])
+            for gid, text in missing:
+                items.append({"id": gid, "text": text, "enabled": True, "built_in": True})
+                offered.append(gid)
+            data["items"] = items
+            data["offered"] = list(dict.fromkeys(offered + [i["id"] for i in items if i.get("built_in")]))
+            _write_json(self.path, data)
+            return [gid for gid, _ in missing]
 
     def list(self) -> list[dict]:
         self.ensure()
@@ -101,7 +132,9 @@ class GuidelineStore:
             out.append({"id": gid, "text": text, "enabled": enabled,
                         "built_in": bool(current.get(gid, {}).get("built_in", False))})
         with self._lock:
-            _write_json(self.path, {"schema_version": 1, "items": out})
+            previous = _read_json(self.path) if self.path.exists() else {}
+            offered = previous.get("offered") or ORIGINAL_DEFAULT_IDS
+            _write_json(self.path, {"schema_version": 1, "items": out, "offered": offered})
         return out
 
 

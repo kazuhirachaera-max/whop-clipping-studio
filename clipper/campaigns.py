@@ -74,6 +74,7 @@ def empty_rules() -> dict:
             "first_line": {"tiktok": "", "instagram": "", "youtube": "", "any": ""},
             "required_mentions": [], "required_hashtags": [], "language": "", "style": "",
             "prohibited_phrases": [], "unique_caption_required": None,
+            "min_length": None, "max_length": None,
         },
         "branding": {"logo_required": None, "prohibited_logos": [],
                      "prohibited_logo_severity": "warning"},
@@ -221,6 +222,7 @@ RULE_SPEC = {
         "required_mentions": ("strlist", 30, 100), "required_hashtags": ("strlist", 30, 100),
         "language": ("text", 40), "style": ("text", 500),
         "prohibited_phrases": ("strlist", 200, 100), "unique_caption_required": ("bool?",),
+        "min_length": ("int?", 1, 10000), "max_length": ("int?", 1, 10000),
     },
     "branding": {"logo_required": ("bool?",), "prohibited_logos": ("strlist", 50, 100),
                  "prohibited_logo_severity": ("enum", ("warning", "fail"))},
@@ -341,6 +343,10 @@ def validate_rule_section(section: str, value) -> dict:
             _bad("rules.clip.min_seconds", "can't be longer than the maximum")
         if pref is not None and ((lo is not None and pref < lo) or (hi is not None and pref > hi)):
             _bad("rules.clip.preferred_seconds", "must be between the minimum and maximum")
+    if section == "caption":
+        lo, hi = out["min_length"], out["max_length"]
+        if lo is not None and hi is not None and lo > hi:
+            _bad("rules.caption.min_length", "can't be more than the maximum length")
     if section == "content":
         f = out["freshness"]
         if f["mode"] == "after_date" and not f["after_date"]:

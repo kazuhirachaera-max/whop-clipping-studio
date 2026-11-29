@@ -54,6 +54,8 @@ const RULE_GROUPS = [
     { k: "required_mentions", t: "list", label: "Required mentions", ph: "@account" },
     { k: "required_hashtags", t: "list", label: "Required hashtags", ph: "#hashtag" },
     { k: "prohibited_phrases", t: "list", label: "Prohibited words or phrases", ph: "word or #hashtag" },
+    { k: "min_length", t: "int", label: "Shortest caption (characters)" },
+    { k: "max_length", t: "int", label: "Longest caption (characters)" },
     { k: "language", t: "text", label: "Caption language", ph: "e.g. English" },
     { k: "style", t: "textarea", label: "Caption style" },
     { k: "unique_caption_required", t: "tri", label: "Captions must be your own (no copying or rewording)" },
@@ -1215,7 +1217,7 @@ function statusHtml(p) {
         ${item(p.has_video, "Source video added")}
         ${item(!!briefOk, "Brief available (campaign brief or project notes)")}
         ${item(captionsOk, "Caption drafts written")}
-        <li class="todo"><span class="mark">○</span><span>Compliance check <span class="muted small">(next step)</span></span></li>
+        <li class="todo" id="status-compliance"><span class="mark">○</span><span>Compliance check <span class="muted small">(see Step 4)</span></span></li>
         <li class="todo"><span class="mark">○</span><span>Find 5 moments <span class="muted small">(later phase)</span></span></li>
       </ul>
     </section>`;

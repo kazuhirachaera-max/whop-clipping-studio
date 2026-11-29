@@ -28,7 +28,8 @@ def _warn(message: str) -> None:
 
 def startup(config: Config, projects: Store, campaigns: CampaignStore,
             guidelines: GuidelineStore, now: float | None = None) -> dict:
-    report = {"backup": None, "guidelines_created": False, "example_created": None, "purged": []}
+    report = {"backup": None, "guidelines_created": False, "guidelines_added": [],
+              "example_created": None, "purged": []}
     data_dir = config.data_dir
 
     has_projects = any((d / "project.json").exists() for d in projects.projects_dir.iterdir()
@@ -43,6 +44,15 @@ def startup(config: Config, projects: Store, campaigns: CampaignStore,
         report["guidelines_created"] = guidelines.ensure()
     except OSError as e:
         _warn(f"Couldn't create the default guidelines: {e}")
+
+    # New built-in guidelines (0.3.0-dev.5): full verified backup first, then append-only.
+    report["guidelines_added"] = []
+    try:
+        if guidelines.missing_defaults():
+            create_backup(data_dir, label="before-guidelines-update", now=now)
+            report["guidelines_added"] = guidelines.append_missing_defaults()
+    except (BackupError, OSError, ValueError) as e:
+        _warn(f"New guidelines were not added (nothing changed): {e}")
 
     marker = data_dir / "settings" / "seeded.json"
     try:

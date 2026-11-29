@@ -42,6 +42,10 @@ Campaigns (each one fully independent; see campaigns.py):
     POST   /api/campaigns/<cid>/rules/apply             {section, field, op, value} one accepted change
     GET    /api/campaigns-trash               Recently deleted
     POST   /api/campaigns-trash/<cid>/restore
+    GET    /api/projects/<pid>/compliance     compliance results (read-only)
+    POST   /api/projects/<pid>/compliance/confirm            {check_id, decision: clear|problem, note}
+    DELETE /api/projects/<pid>/compliance/confirm/<check_id> undo an answer
+    POST   /api/projects/<pid>/compliance/review             {decision: proceed|hold, note}
     GET    /api/guidelines                    global guidelines
     PUT    /api/guidelines                    {items: [...]}
 """
@@ -51,6 +55,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import time
 import re
 import sys
 from http import HTTPStatus
@@ -62,6 +67,7 @@ from . import __version__
 from .config import Config
 from .campaigns import CampaignStore
 from .guidelines import GuidelineStore
+from . import compliance
 from .brief_rules import find_rules
 from .campaigns import CAMPAIGN_CATEGORIES, PLATFORMS
 from .guidelines import effective_guidelines
@@ -118,6 +124,10 @@ ROUTES = [
     ("POST", r"/api/campaigns/(\w+)/rules/apply", "apply_rule"),
     ("GET", r"/api/campaigns-trash", "list_trash"),
     ("POST", r"/api/campaigns-trash/(\w+)/restore", "restore_campaign"),
+    ("GET", r"/api/projects/(\w+)/compliance", "get_compliance"),
+    ("POST", r"/api/projects/(\w+)/compliance/confirm", "confirm_check"),
+    ("DELETE", r"/api/projects/(\w+)/compliance/confirm/([\w.:-]+)", "undo_check"),
+    ("POST", r"/api/projects/(\w+)/compliance/review", "review_compliance"),
     ("GET", r"/api/guidelines", "get_guidelines"),
     ("PUT", r"/api/guidelines", "put_guidelines"),
 ]
@@ -577,6 +587,69 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_restore_campaign(self, cid):
         self._json(self.campaigns.restore(cid))
+
+    # ---------------------------------------------------------------- compliance
+
+    def _compliance(self, pid: str) -> tuple[dict, dict]:
+        """Evaluate without writing anything. Uses only this project's own campaign."""
+        project = self.store.get_project(pid)
+        campaign = None
+        if project.get("campaign_id"):
+            try:
+                campaign = self.campaigns.get(project["campaign_id"])
+            except StoreError:
+                campaign = None
+        overrides = campaign["guidelines"] if campaign else {}
+        guidelines = effective_guidelines(self.guidelines.list(), overrides)
+        same = [p for p in self.store.list_projects()
+                if campaign and p.get("campaign_id") == campaign["id"] and p["id"] != pid]
+        result = compliance.evaluate(project, campaign, guidelines, same)
+        result["review"] = compliance.review_status(project, result)
+        result["campaign_name"] = campaign["name"] if campaign else None
+        result["auto_approval"] = False  # the app never approves or posts anything
+        return project, result
+
+    def h_get_compliance(self, pid):
+        self._json(self._compliance(pid)[1])
+
+    def h_confirm_check(self, pid):
+        body = self._read_json()
+        check_id = str(body.get("check_id") or "")
+        decision = body.get("decision")
+        if decision not in ("clear", "problem"):
+            raise StoreError(400, "Answer must be “clear” (passes) or “problem” (fails).")
+        project, result = self._compliance(pid)
+        check = next((c for c in result["checks"] if c["id"] == check_id), None)
+        if not check:
+            raise StoreError(404, "That check doesn't apply to this project (it may have changed).")
+        if not check["confirmable"]:
+            raise StoreError(400, "This check is automatic and can't be answered by hand.")
+        note = str(body.get("note") or "").strip()[:500]
+        self.store.set_confirmation(pid, check_id, {
+            "decision": decision, "note": note, "at": time.time(),
+            "campaign_id": result["campaign_id"], "rule_hash": check["rule_hash"]})
+        self._json(self._compliance(pid)[1])
+
+    def h_undo_check(self, pid, check_id):
+        if len(check_id) > 100:
+            raise StoreError(400, "Invalid check.")
+        self.store.get_project(pid)
+        self.store.set_confirmation(pid, check_id, None)
+        self._json(self._compliance(pid)[1])
+
+    def h_review_compliance(self, pid):
+        body = self._read_json()
+        decision = body.get("decision")
+        if decision not in ("proceed", "hold"):
+            raise StoreError(400, "Choose “ready to proceed” or “not ready yet”.")
+        project, result = self._compliance(pid)
+        if decision == "proceed" and result["mandatory_failures"]:
+            raise StoreError(409, f"{result['mandatory_failures']} required check(s) failed. Fix them "
+                                  "before marking this ready, or mark it “not ready yet”.")
+        self.store.set_review(pid, {"decision": decision, "note": str(body.get("note") or "").strip()[:500],
+                                    "at": time.time(), "fingerprint": result["fingerprint"],
+                                    "campaign_id": result["campaign_id"], "overall": result["overall"]})
+        self._json(self._compliance(pid)[1])
 
     def h_get_guidelines(self):
         self._json({"items": self.guidelines.list()})

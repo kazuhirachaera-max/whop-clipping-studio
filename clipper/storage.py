@@ -52,6 +52,7 @@ def project_defaults() -> dict:
         "caption_drafts": {k: "" for k in CAPTION_PLATFORMS},
         "performance": [],
         "compliance_confirmations": {},
+        "compliance_review": None,
         "youtube_reference": None,
     }
 
@@ -411,6 +412,28 @@ class Store:
                 project["compliance_confirmations"] = {}
                 project.pop("former_campaign_id", None)
                 project.pop("former_campaign_name", None)
+            self._save(project)
+        return self._public(project)
+
+    # ------------------------------------------------ compliance (only these two fields)
+
+    def set_confirmation(self, project_id: str, check_id: str, entry: dict | None) -> dict:
+        """Store or remove (entry=None) one manual confirmation. Nothing else is changed."""
+        with self._lock:
+            project = self._load(project_id)
+            confirmations = dict(project.get("compliance_confirmations") or {})
+            if entry is None:
+                confirmations.pop(check_id, None)
+            else:
+                confirmations[check_id] = entry
+            project["compliance_confirmations"] = confirmations
+            self._save(project)
+        return self._public(project)
+
+    def set_review(self, project_id: str, review: dict) -> dict:
+        with self._lock:
+            project = self._load(project_id)
+            project["compliance_review"] = review
             self._save(project)
         return self._public(project)
 

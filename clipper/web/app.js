@@ -2,7 +2,7 @@
 "use strict";
 
 // Must match clipper/__init__.py (a test checks this).
-const APP_VERSION = "0.3.0-dev.4";
+const APP_VERSION = "0.3.0-dev.5";
 const RESTART_HELP = "In the Codespaces terminal press Ctrl+C, then run: bash scripts/start.sh";
 
 const app = document.getElementById("app");
@@ -675,6 +675,8 @@ function renderProject(p) {
 
     ${captionsHtml(p)}
 
+    ${complianceCardHtml(p)}
+
     ${statusHtml(p)}
 
     ${performanceHtml(p)}
@@ -744,6 +746,7 @@ function renderProject(p) {
   bindSource(p);
   bindProjectCampaign(p);
   mountUploads(app);
+  loadCompliance(p);
 }
 
 // ------------------------------------------------------- source video (Step 1)

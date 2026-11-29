@@ -197,6 +197,17 @@ def find_rules(text: str, rules: dict | None = None) -> dict:
         if re.search(r"\bonly new\b|\bnew(?:ly)?\s+(?:\w+\s+){0,3}(?:videos?|uploads?|content)\b|\blatest\b", low):
             col.add("content", "freshness.mode", "set", "new_only", "Only new uploads", line)
             used = True
+        if re.search(r"caption|description", low):
+            m = re.search(r"(?:under|max(?:imum)?(?: of)?|up to|no more than|less than|at most)\s*(\d{2,5})\s*char", low)
+            if m:
+                col.add("caption", "max_length", "set", int(m.group(1)),
+                        f"Longest caption: {m.group(1)} characters", line)
+                used = True
+            m = re.search(r"(?:at least|minimum(?: of)?|min\.?)\s*(\d{1,5})\s*char", low)
+            if m:
+                col.add("caption", "min_length", "set", int(m.group(1)),
+                        f"Shortest caption: {m.group(1)} characters", line)
+                used = True
         m = re.search(r"\bin (" + "|".join(LANGUAGES) + r")\b", low)
         if m:
             col.add("caption", "language", "set", m.group(1).title(),

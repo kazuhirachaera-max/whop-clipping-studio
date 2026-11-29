@@ -711,3 +711,60 @@ ul.hints li + li { margin-top: 2px; }
 .notice.ok { border-left: 4px solid var(--ok); }
 .lp-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 a.src:active { background: var(--surface-2); }
+
+/* ---- Milestone 5: compliance check ---- */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.pill.st-pass { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+.pill.st-fail { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.pill.st-review { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.pill.st-nv { background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.pill.st-na { background: var(--surface-2); color: var(--muted); }
+
+.c-overall {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  border-left-width: 5px;
+  background: var(--bg);
+}
+.c-overall.st-fail { border-left-color: var(--danger); }
+.c-overall.st-review { border-left-color: var(--warn); }
+.c-overall.st-nv { border-left-color: var(--accent); }
+.c-overall.st-pass { border-left-color: var(--ok); }
+.c-counts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.chk {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+.chk.st-fail { border-left-color: var(--danger); }
+.chk.st-review { border-left-color: var(--warn); }
+.chk.st-nv { border-left-color: var(--accent); }
+.chk.st-pass { border-left-color: var(--ok); }
+.chk-head { display: flex; gap: 8px; align-items: flex-start; justify-content: space-between; }
+.chk-head strong { overflow-wrap: anywhere; }
+.chk .fix { color: var(--text); font-weight: 600; }
+.chk-note { min-height: 40px !important; padding: 8px 12px !important; font-size: 16px !important; }
+.review-box {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+}
+.review-box .btn { width: 100%; }
