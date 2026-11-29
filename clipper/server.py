@@ -3,10 +3,11 @@
 API (all JSON unless noted):
     GET    /api/health
     GET    /api/storage
-    GET    /api/projects
-    POST   /api/projects                      {name, content_type, brief_text}
+    GET    /api/projects                      ?campaign=<cid>|unassigned to filter
+    POST   /api/projects                      {name, content_type, brief_text, campaign_id?}
     GET    /api/projects/<pid>
-    PATCH  /api/projects/<pid>                {name?, content_type?, brief_text?}
+    PATCH  /api/projects/<pid>                {name?, content_type?, brief_text?, campaign_id?,
+                                               campaign_source_id?, caption_drafts?, performance?}
     DELETE /api/projects/<pid>
     DELETE /api/projects/<pid>/brief-file
     GET    /api/projects/<pid>/video          raw bytes, supports Range (for Safari playback)
@@ -315,21 +316,76 @@ class Handler(BaseHTTPRequestHandler):
         self._json(self.store.storage_info())
 
     def h_list_projects(self):
-        self._json({"projects": self.store.list_projects(), "content_types": CONTENT_TYPES})
+        projects = self.store.list_projects()
+        wanted = self.query.get("campaign", [None])[0]
+        if wanted == "unassigned":
+            projects = [p for p in projects if not p.get("campaign_id")]
+        elif wanted:
+            projects = [p for p in projects if p.get("campaign_id") == wanted]
+        campaigns = [{"id": c["id"], "name": c["name"], "is_example": c["is_example"],
+                      "status": c["status"], "category": c["category"]} for c in self.campaigns.list()]
+        names = {c["id"]: c["name"] for c in campaigns}
+        for p in projects:
+            p["campaign_name"] = names.get(p.get("campaign_id"))
+        self._json({"projects": projects, "content_types": CONTENT_TYPES, "campaigns": campaigns})
+
+    def _existing_campaign(self, cid):
+        if cid is None:
+            return None
+        if not isinstance(cid, str):
+            raise StoreError(400, "Invalid campaign.")
+        try:
+            return self.campaigns.get(cid)
+        except StoreError:
+            raise StoreError(400, "That campaign doesn't exist (it may have been deleted).")
 
     def h_create_project(self):
-        self._json(self.store.create_project(self._read_json()), 201)
+        body = self._read_json()
+        cid = body.pop("campaign_id", None)
+        self._existing_campaign(cid)  # check before creating anything
+        p = self.store.create_project(body)
+        if cid:
+            p = self.store.assign_campaign(p["id"], cid)
+        self._json(self._with_imports(p), 201)
 
     def _with_imports(self, project: dict) -> dict:
         project["active_import"] = self.imports.active_for(project["id"])
         project["last_import"] = self.imports.latest_for(project["id"])
+        # Only this project's own campaign is attached: rules never come from anywhere else.
+        project["campaign"] = None
+        project["source_match"] = None
+        cid = project.get("campaign_id")
+        if cid:
+            try:
+                project["campaign"] = self.campaigns.get(cid)
+            except StoreError:
+                project["campaign"] = None
+        c = project["campaign"]
+        ref = project.get("youtube_reference") or {}
+        handle = handle_from_channel_url(ref.get("channel_url"))
+        if c and handle:
+            match = next((s for s in sorted(c["sources"], key=lambda s: s["type"] != "youtube_channel")
+                          if (s.get("handle") or "").lower() == handle.lower()), None)
+            project["source_match"] = {"handle": handle, "source_id": match["id"] if match else None}
         return project
 
     def h_get_project(self, pid):
         self._json(self._with_imports(self.store.get_project(pid)))
 
     def h_update_project(self, pid):
-        self._json(self._with_imports(self.store.update_project(pid, self._read_json())))
+        body = self._read_json()
+        if "campaign_id" in body:
+            cid = body.pop("campaign_id")
+            self._existing_campaign(cid)
+            self.store.assign_campaign(pid, cid)
+        source = body.get("campaign_source_id")
+        if source not in (None, "other") and "campaign_source_id" in body:
+            cid = self.store.get_project(pid).get("campaign_id")
+            if not cid:
+                raise StoreError(400, "Choose a campaign for this project first.")
+            if source not in {s["id"] for s in self._existing_campaign(cid)["sources"]}:
+                raise StoreError(400, "That source isn't one of this campaign's sources.")
+        self._json(self._with_imports(self.store.update_project(pid, body)))
 
     def h_delete_project(self, pid):
         self.store.get_project(pid)  # 404 first

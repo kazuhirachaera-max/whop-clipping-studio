@@ -123,8 +123,10 @@ async function loadCategories() {
 // ------------------------------------------------------------------ list
 
 async function renderCampaignList() {
+  const here = location.hash;
   app.innerHTML = `<p class="muted center pad">Loading campaigns…</p>`;
   const data = await loadCategories();
+  if (stale(here)) return;  // the user has moved to another screen meanwhile
   if (!data) {
     app.innerHTML = `<div class="notice err">Can't load campaigns. Check the Codespace is running.</div>
       <p style="margin-top:12px"><button class="btn" onclick="route()">Try again</button></p>`;
@@ -173,7 +175,9 @@ async function renderCampaignList() {
 // ------------------------------------------------------------------ create
 
 async function renderCampaignNew() {
+  const here = location.hash;
   await loadCategories();
+  if (stale(here)) return;  // the user has moved to another screen meanwhile
   app.innerHTML = `
     <p style="margin:0 0 4px"><a href="#/campaigns" class="small">‹ Campaigns</a></p>
     <h1>New campaign</h1>
@@ -206,12 +210,19 @@ async function renderCampaignNew() {
 
 // ------------------------------------------------------------------ campaign page
 
+const campaignProjects = {};  // cid → projects in that campaign (for the Projects section and logo preview)
 async function loadCampaign(cid) {
+  const here = location.hash;
   app.innerHTML = `<p class="muted center pad">Loading…</p>`;
   await loadCategories();
   try {
-    renderCampaign(await api("GET", `/api/campaigns/${cid}`));
+    const [c, plist] = await Promise.all([api("GET", `/api/campaigns/${cid}`),
+      api("GET", `/api/projects?campaign=${cid}`).catch(() => ({ projects: [] }))]);
+    if (stale(here)) return;
+    campaignProjects[cid] = plist.projects;
+    renderCampaign(c);
   } catch (e) {
+    if (stale(here)) return;
     app.innerHTML = `<div class="notice err">${esc(e.message)}</div>
       <p style="margin-top:12px"><a class="btn" href="#/campaigns">Back to campaigns</a></p>`;
   }
@@ -233,6 +244,7 @@ function renderCampaign(c, keepScroll = false) {
       <span class="badge">${ruleCount} rule${ruleCount === 1 ? "" : "s"} set</span>
       ${c.open_unclear ? `<span class="badge warn">${c.open_unclear} unclear</span>` : ""}
     </div>
+    ${sec("projects", "Projects", campaignProjectsHtml(c), { open: isOpen("projects"), badge: String((campaignProjects[c.id] || []).length) })}
     ${sec("details", "Details", detailsHtml(c), { open: isOpen("details") })}
     ${sec("sources", "Content sources", sourcesHtml(c), { open: isOpen("sources"), badge: String(c.sources.length) })}
     ${sec("brief", "Campaign brief", briefHtml(c), { open: isOpen("brief"), badge: c.brief.text || c.brief.file ? "added" : "empty", badgeClass: c.brief.text || c.brief.file ? "ok" : "warn" })}
@@ -309,6 +321,19 @@ function countConfiguredRules(rules) {
     walk(value);
   });
   return n;
+}
+
+// projects in this campaign -------------------------------------------------------
+function campaignProjectsHtml(c) {
+  const list = campaignProjects[c.id] || [];
+  return `
+    <a class="btn primary block" href="#/new/${esc(c.id)}">New project in this campaign</a>
+    ${list.map((p) => `
+      <a class="src" href="#/p/${esc(p.id)}" style="text-decoration:none;color:inherit">
+        <span class="src-main"><strong>${esc(p.name)}</strong>
+          <span class="small muted">${p.has_video ? "✓ Video" : "No video yet"} · ${esc(fmtDate(p.created_at))}</span></span>
+        <span aria-hidden="true">›</span>
+      </a>`).join("") || `<p class="small muted" style="margin:0">No projects in this campaign yet.</p>`}`;
 }
 
 // details ------------------------------------------------------------------
@@ -689,11 +714,12 @@ function logoEditorHtml(c, s, active) {
       <div class="preview-wrap">
         <div class="frame9x16" id="lp-frame" aria-label="Preview of a 9:16 clip">
           <div class="lp-scene"></div>
+          ${previewVideoHtml(c)}
           <div class="lp-caption">Captions sit around here</div>
           <img id="lp-logo" src="/api/campaigns/${esc(c.id)}/logos/${esc(active.id)}" alt="" data-ratio="${active.height / active.width}">
         </div>
         <div class="small muted center" id="lp-timing">${esc(timingText(t))}</div>
-        <div class="small muted center">Preview only · 9:16 frame</div>
+        <div class="small muted center">Preview only · 9:16 frame${(campaignProjects[c.id] || []).some((p) => p.has_video) ? " · background from one of this campaign's videos (cropped)" : ""}</div>
       </div>
       <div class="stack">
         <div>
@@ -733,6 +759,16 @@ function logoEditorHtml(c, s, active) {
         </div>
       </div>
     </div>`;
+}
+
+function previewVideoHtml(c) {
+  const withVideo = (campaignProjects[c.id] || []).filter((p) => p.has_video && p.video)
+    .sort((x, y) => y.video.uploaded_at - x.video.uploaded_at)[0];
+  if (!withVideo) return "";
+  const t = Math.round(withVideo.video.uploaded_at * 1000);
+  // #t=1 asks the browser to show a frame from 1 s in. Some phones only show it after a tap.
+  return `<video class="lp-bg" muted playsinline preload="metadata" aria-hidden="true" onerror="this.remove()"
+    src="/api/projects/${esc(withVideo.id)}/video?t=${t}#t=1"></video>`;
 }
 
 function readLogoSettings(c) {
@@ -950,7 +986,9 @@ function bindMore(c) {
 
 async function renderSettings() {
   let trash = 0;
+  const here = location.hash;
   try { trash = (await api("GET", "/api/campaigns-trash")).campaigns.length; } catch { /* shown as 0 */ }
+  if (stale(here)) return;  // the user has moved to another screen meanwhile
   app.innerHTML = `
     <h1>Settings</h1>
     <a class="card project" href="#/settings/guidelines">
@@ -972,7 +1010,8 @@ async function renderSettings() {
 async function renderGuidelinesPage() {
   app.innerHTML = `<p class="muted center pad">Loading…</p>`;
   let items;
-  try { items = (await api("GET", "/api/guidelines")).items; }
+  const here = location.hash;
+  try { items = (await api("GET", "/api/guidelines")).items; if (stale(here)) return; }
   catch (e) { app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`; return; }
   const draw = () => {
     app.innerHTML = `
@@ -1022,7 +1061,8 @@ async function renderGuidelinesPage() {
 async function renderTrash() {
   app.innerHTML = `<p class="muted center pad">Loading…</p>`;
   let data;
-  try { data = await api("GET", "/api/campaigns-trash"); }
+  const here = location.hash;
+  try { data = await api("GET", "/api/campaigns-trash"); if (stale(here)) return; }
   catch (e) { app.innerHTML = `<div class="notice err">${esc(e.message)}</div>`; return; }
   app.innerHTML = `
     <p style="margin:0 0 4px"><a href="#/settings" class="small">‹ Settings</a></p>
@@ -1043,4 +1083,287 @@ async function renderTrash() {
       location.hash = `#/c/${c.id}`;
     } catch (e) { toast(e.message, true); b.disabled = false; }
   }));
+}
+
+// ================================================================== projects ↔ campaigns (milestone 4)
+// Every hint and number below comes from THIS project's own campaign only (p.campaign).
+
+const CAPTION_PLATFORMS = [["tiktok", "TikTok"], ["instagram", "Instagram"], ["youtube", "YouTube"]];
+const POST_PLATFORMS = Object.entries(PLATFORM_LABELS);
+const DEFAULT_FORMULA = { numerator: ["likes", "comments", "shares", "saves"], denominator: "views" };
+
+function campaignCardHtml(p) {
+  const c = p.campaign;
+  const options = projectCampaigns.map((x) =>
+    `<option value="${esc(x.id)}"${x.id === p.campaign_id ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+  let summary;
+  if (c) {
+    summary = `<div><a href="#/c/${esc(c.id)}"><strong>${esc(c.name)}</strong></a>
+      <div class="small muted">${esc(c.category_label)}${c.topic ? " · " + esc(c.topic) : ""} · this project follows this campaign's rules only</div></div>`;
+  } else if (p.former_campaign_name) {
+    summary = `<div class="notice warn">This project was in “${esc(p.former_campaign_name)}”, which was deleted.
+      Restore it from <a href="#/trash">Recently deleted</a> to link it again, or choose another campaign.</div>`;
+  } else {
+    summary = `<div class="notice warn">Not in a campaign yet. Choose one so its brief and rules apply.</div>`;
+  }
+  return `
+    <section class="card stack" id="campaign-card">
+      <div class="step-label">Campaign</div>
+      ${summary}
+      <div>
+        <label class="field" for="p-campaign">${c ? "Move to another campaign" : "Choose a campaign"}</label>
+        <select id="p-campaign">
+          <option value=""${p.campaign_id ? "" : " selected"}>Unassigned</option>
+          ${options}
+        </select>
+      </div>
+    </section>`;
+}
+
+function sourcePickerHtml(p) {
+  const c = p.campaign;
+  if (!c) return "";
+  const m = p.source_match;
+  let hint = "";
+  if (m && m.source_id) {
+    const s = c.sources.find((x) => x.id === m.source_id);
+    hint = p.campaign_source_id === m.source_id
+      ? `<p class="small ok-text" style="margin:0">✓ The saved YouTube video is from ${esc(m.handle)}, one of this campaign's sources.</p>`
+      : `<div class="notice ok small">The saved YouTube video is from ${esc(m.handle)}, which matches “${esc(s ? s.label : m.handle)}”.
+          <div style="margin-top:6px"><button type="button" class="btn small" id="use-match" data-source="${esc(m.source_id)}">Use this source</button></div></div>`;
+  } else if (m) {
+    hint = `<div class="notice warn small">The saved YouTube video is from ${esc(m.handle)}, which isn't one of this campaign's sources.
+      Check you have permission, or add the channel on the campaign page if it's approved.</div>`;
+  }
+  return `
+    <section class="card stack" id="source-picker">
+      <div>
+        <div class="step-label">Source check</div>
+        <h2>Where this video comes from</h2>
+        <p class="small muted">${c.sources.length ? "Pick the campaign source this video was taken from." :
+          `This campaign has no content sources yet. <a href="#/c/${esc(c.id)}">Add them on the campaign page.</a>`}</p>
+      </div>
+      ${c.sources.length ? `
+        <select id="p-source" aria-label="Campaign source of this video">
+          <option value=""${p.campaign_source_id ? "" : " selected"}>Not chosen yet</option>
+          ${c.sources.map((s) => `<option value="${esc(s.id)}"${p.campaign_source_id === s.id ? " selected" : ""}>${esc(s.label || s.url)} (${esc(SOURCE_TYPE_LABELS[s.type] || s.type)})</option>`).join("")}
+          <option value="other"${p.campaign_source_id === "other" ? " selected" : ""}>Not one of these sources</option>
+        </select>` : ""}
+      ${hint}
+      ${p.campaign_source_id === "other" ? `<p class="small warn-text" style="margin:0">This campaign may only allow its listed sources. Make sure you have permission.</p>` : ""}
+    </section>`;
+}
+
+function captionRuleHints(c, platform) {
+  if (!c) return `<p class="small muted" style="margin:0">Choose a campaign to see its caption rules.</p>`;
+  const r = c.rules.caption;
+  const first = r.first_line[platform] || r.first_line.any;
+  const bits = [];
+  if (first) bits.push(`First line must be: <strong>${esc(first)}</strong>`);
+  if (r.required_mentions.length) bits.push(`Mention: ${r.required_mentions.map(esc).join(", ")}`);
+  if (r.required_hashtags.length) bits.push(`Hashtags: ${r.required_hashtags.map(esc).join(" ")}`);
+  if (r.prohibited_phrases.length) bits.push(`Don't use: ${r.prohibited_phrases.map(esc).join(", ")}`);
+  if (r.language) bits.push(`Language: ${esc(r.language)}`);
+  if (r.unique_caption_required) bits.push("Must be your own words (no copying or rewording)");
+  return bits.length ? `<ul class="hints">${bits.map((b) => `<li>${b}</li>`).join("")}</ul>`
+    : `<p class="small muted" style="margin:0">This campaign has no caption rules set.</p>`;
+}
+
+function captionsHtml(p) {
+  const drafts = p.caption_drafts || {};
+  let tab = "tiktok";
+  try { tab = sessionStorage.getItem("clipper-caption-tab") || "tiktok"; } catch { /* ignore */ }
+  return `
+    <section class="card stack" id="captions">
+      <div>
+        <div class="step-label">Step 3</div>
+        <h2>Caption drafts</h2>
+        <p class="small muted">Write or paste the caption you plan to use on each platform. They're checked against
+          ${p.campaign ? "this campaign's rules" : "the campaign's rules"} in the next step. Nothing is posted.</p>
+      </div>
+      <div class="tabs three" role="tablist" aria-label="Platform">
+        ${CAPTION_PLATFORMS.map(([k, l]) => `<button type="button" role="tab" class="tab" data-ctab="${k}" aria-selected="${tab === k}">${l}${drafts[k] ? " ✓" : ""}</button>`).join("")}
+      </div>
+      ${CAPTION_PLATFORMS.map(([k, l]) => `
+        <div data-cpanel="${k}" class="stack" ${tab === k ? "" : "hidden"}>
+          ${captionRuleHints(p.campaign, k)}
+          <textarea data-caption="${k}" maxlength="5000" aria-label="${l} caption" placeholder="${l} caption…">${esc(drafts[k] || "")}</textarea>
+          <div class="row spread">
+            <span class="small muted" data-count="${k}">${(drafts[k] || "").length} characters</span>
+            <span class="row">
+              ${p.campaign && (p.campaign.rules.caption.first_line[k] || p.campaign.rules.caption.first_line.any)
+                ? `<button type="button" class="btn small" data-insert-first="${k}">Add required first line</button>` : ""}
+              <button type="button" class="btn small" data-copy="${k}">Copy</button>
+            </span>
+          </div>
+        </div>`).join("")}
+      <div class="row"><button type="button" class="btn primary" id="save-captions">Save caption drafts</button>
+        <span class="small muted" id="captions-dirty"></span></div>
+    </section>`;
+}
+
+function statusHtml(p) {
+  const c = p.campaign;
+  const briefOk = (c && (c.brief.text || c.brief.file)) || p.has_brief;
+  const captionsOk = Object.values(p.caption_drafts || {}).some((t) => (t || "").trim());
+  const item = (ok, text) => `<li class="${ok ? "done" : "todo"}"><span class="mark">${ok ? "✓" : "○"}</span><span>${text}</span></li>`;
+  return `
+    <section class="card">
+      <div class="step-label">Status</div>
+      <ul class="checklist">
+        ${item(!!c, "In a campaign")}
+        ${item(p.has_video, "Source video added")}
+        ${item(!!briefOk, "Brief available (campaign brief or project notes)")}
+        ${item(captionsOk, "Caption drafts written")}
+        <li class="todo"><span class="mark">○</span><span>Compliance check <span class="muted small">(next step)</span></span></li>
+        <li class="todo"><span class="mark">○</span><span>Find 5 moments <span class="muted small">(later phase)</span></span></li>
+      </ul>
+    </section>`;
+}
+
+function engagementRate(post, formula) {
+  const f = formula || DEFAULT_FORMULA;
+  const den = post[f.denominator];
+  if (!den) return null;
+  const num = f.numerator.reduce((sum, k) => sum + (post[k] || 0), 0);
+  return (num / den) * 100;
+}
+
+function formulaText(f) {
+  return `(${f.numerator.join(" + ")}) ÷ ${f.denominator} × 100`;
+}
+
+function performanceHtml(p) {
+  const c = p.campaign;
+  const perf = c ? c.rules.performance : null;
+  const formula = perf && perf.engagement_formula;
+  const posts = p.performance || [];
+  const num = (name, label) => `<label class="pf"><span class="small">${label}</span><input type="number" inputmode="numeric" min="0" step="1" data-pf="${name}"></label>`;
+  return `
+    <details class="card sec" id="performance" data-sec="performance">
+      <summary><span>After posting</span><span class="badge">${posts.length} post${posts.length === 1 ? "" : "s"}</span></summary>
+      <div class="sec-body stack">
+        <p class="small muted" style="margin:0">After you post a clip yourself, enter its numbers here to check the campaign's
+          performance rules. The app never posts and never reads your social accounts.</p>
+        ${perf && perf.min_engagement_rate_pct != null ? `<p class="small" style="margin:0">Campaign minimum: <strong>${perf.min_engagement_rate_pct}%</strong> engagement.
+          Formula: ${formula ? esc(formulaText(formula)) + " (set by the campaign)" : esc(formulaText(DEFAULT_FORMULA)) + " <span class=\"warn-text\">(default: the campaign doesn't say; you'll confirm it in the compliance step)</span>"}</p>` : ""}
+        ${perf && perf.audience_tier ? `<p class="small" style="margin:0">Audience required: <strong>${esc(perf.audience_tier)}</strong>. This can't be checked automatically; tick it per post once you've verified it.</p>` : ""}
+        ${posts.map((x) => {
+          const rate = engagementRate(x, formula);
+          return `<div class="post">
+            <div><strong>${esc(PLATFORM_LABELS[x.platform] || x.platform)}</strong>${x.posted_at ? ` · ${esc(x.posted_at)}` : ""}
+              ${x.post_url ? `<a class="small" href="${esc(x.post_url)}" target="_blank" rel="noopener noreferrer"> open post</a>` : ""}</div>
+            <div class="small muted">${["views", "likes", "comments", "shares", "saves", "followers", "reach"].filter((k) => x[k] != null).map((k) => `${k}: ${Number(x[k]).toLocaleString()}`).join(" · ") || "No numbers yet"}</div>
+            <div class="small">Engagement: ${rate == null ? `<span class="muted">needs ${esc((formula || DEFAULT_FORMULA).denominator)}</span>` : `<strong>${rate.toFixed(2)}%</strong>`}
+              ${x.audience_tier_confirmed ? ` · <span class="ok-text">audience tier confirmed</span>` : ""}</div>
+            <button type="button" class="btn small danger" data-rm-post="${esc(x.id)}">Delete</button>
+          </div>`;
+        }).join("")}
+        <div class="stack add-post">
+          <strong class="small">Add a post</strong>
+          <select data-pf="platform" aria-label="Platform">${POST_PLATFORMS.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select>
+          <input type="url" data-pf="post_url" inputmode="url" autocapitalize="off" placeholder="Post link (optional)">
+          <label class="pf"><span class="small">Posted on</span><input type="date" data-pf="posted_at"></label>
+          <div class="pf-grid">${num("views", "Views")}${num("likes", "Likes")}${num("comments", "Comments")}${num("shares", "Shares")}${num("saves", "Saves")}${num("followers", "Followers")}${num("reach", "Reach")}</div>
+          <label class="check small"><input type="checkbox" data-pf="audience_tier_confirmed"><span>I've verified the audience tier for this post</span></label>
+          <button type="button" class="btn" id="add-post">Add post</button>
+        </div>
+      </div>
+    </details>`;
+}
+
+function bindProjectCampaign(p) {
+  const sel = document.getElementById("p-campaign");
+  if (sel) sel.addEventListener("change", async () => {
+    const target = sel.value || null;
+    const name = target ? (projectCampaigns.find((c) => c.id === target) || {}).name : "Unassigned";
+    const msg = p.campaign_id
+      ? `Move this project to “${name}”? Its source choice and any checks you confirmed are cleared. The video, notes and caption drafts are kept.`
+      : `Put this project in “${name}”?`;
+    if (!confirm(msg)) { sel.value = p.campaign_id || ""; return; }
+    try {
+      renderProject(await api("PATCH", `/api/projects/${p.id}`, { campaign_id: target }));
+      toast(target ? `Now in “${name}”` : "Project is now Unassigned");
+    } catch (e) { toast(e.message, true); sel.value = p.campaign_id || ""; }
+  });
+
+  const src = document.getElementById("p-source");
+  const saveSource = async (value) => {
+    try {
+      renderProject(await api("PATCH", `/api/projects/${p.id}`, { campaign_source_id: value || null }));
+      toast("Source saved");
+    } catch (e) { toast(e.message, true); }
+  };
+  if (src) src.addEventListener("change", () => saveSource(src.value));
+  const useMatch = document.getElementById("use-match");
+  if (useMatch) useMatch.addEventListener("click", () => saveSource(useMatch.dataset.source));
+
+  const copyNotes = document.getElementById("copy-notes");
+  if (copyNotes) copyNotes.addEventListener("click", async () => {
+    if (!confirm(`Add these notes to the end of “${p.campaign.name}”'s brief? The project keeps its notes too.`)) return;
+    try {
+      const c = await api("GET", `/api/campaigns/${p.campaign.id}`);
+      const text = [c.brief.text, `Notes from project “${p.name}”:\n${p.brief_text}`].filter(Boolean).join("\n\n");
+      await api("PATCH", `/api/campaigns/${p.campaign.id}`, { brief: { text } });
+      toast("Notes added to the campaign brief");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // caption drafts
+  const dirty = () => { const d = document.getElementById("captions-dirty"); if (d) d.textContent = "Not saved yet"; };
+  app.querySelectorAll("[data-ctab]").forEach((b) => b.addEventListener("click", () => {
+    try { sessionStorage.setItem("clipper-caption-tab", b.dataset.ctab); } catch { /* ignore */ }
+    app.querySelectorAll("[data-ctab]").forEach((x) => x.setAttribute("aria-selected", String(x === b)));
+    app.querySelectorAll("[data-cpanel]").forEach((x) => { x.hidden = x.dataset.cpanel !== b.dataset.ctab; });
+  }));
+  app.querySelectorAll("[data-caption]").forEach((t) => t.addEventListener("input", () => {
+    app.querySelector(`[data-count="${t.dataset.caption}"]`).textContent = `${t.value.length} characters`;
+    dirty();
+  }));
+  app.querySelectorAll("[data-insert-first]").forEach((b) => b.addEventListener("click", () => {
+    const k = b.dataset.insertFirst;
+    const r = p.campaign.rules.caption.first_line;
+    const first = r[k] || r.any;
+    const t = app.querySelector(`[data-caption="${k}"]`);
+    if (t.value.split("\n")[0].trim() !== first) t.value = first + (t.value ? "\n" + t.value : "");
+    t.dispatchEvent(new Event("input"));
+  }));
+  app.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
+    const t = app.querySelector(`[data-caption="${b.dataset.copy}"]`);
+    try { await navigator.clipboard.writeText(t.value); toast("Caption copied"); }
+    catch { t.select(); toast("Select the text and tap Copy.", true); }
+  }));
+  const saveCaps = document.getElementById("save-captions");
+  if (saveCaps) saveCaps.addEventListener("click", async () => {
+    const drafts = {};
+    app.querySelectorAll("[data-caption]").forEach((t) => { drafts[t.dataset.caption] = t.value; });
+    try {
+      renderProject(await api("PATCH", `/api/projects/${p.id}`, { caption_drafts: drafts }));
+      toast("Caption drafts saved");
+    } catch (e) { toast(e.message, true); }
+  });
+
+  // post stats
+  const perfBox = document.getElementById("performance");
+  const keepOpen = (np) => { renderProject(np); const d = document.getElementById("performance"); if (d) d.open = true; };
+  app.querySelectorAll("[data-rm-post]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Delete these post stats?")) return;
+    try { keepOpen(await api("PATCH", `/api/projects/${p.id}`, { performance: p.performance.filter((x) => x.id !== b.dataset.rmPost) })); }
+    catch (e) { toast(e.message, true); }
+  }));
+  const addPost = document.getElementById("add-post");
+  if (addPost) addPost.addEventListener("click", async () => {
+    const box = perfBox.querySelector(".add-post");
+    const val = (k) => box.querySelector(`[data-pf="${k}"]`);
+    const entry = { platform: val("platform").value, post_url: val("post_url").value.trim(),
+      posted_at: val("posted_at").value || null, audience_tier_confirmed: val("audience_tier_confirmed").checked };
+    for (const k of ["views", "likes", "comments", "shares", "saves", "followers", "reach"]) {
+      const raw = val(k).value.trim();
+      entry[k] = raw === "" ? null : Number(raw);
+    }
+    try {
+      keepOpen(await api("PATCH", `/api/projects/${p.id}`, { performance: [...(p.performance || []), entry] }));
+      toast("Post stats added");
+    } catch (e) { toast(e.message, true); }
+  });
 }

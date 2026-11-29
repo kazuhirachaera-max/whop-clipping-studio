@@ -2,7 +2,7 @@
 "use strict";
 
 // Must match clipper/__init__.py (a test checks this).
-const APP_VERSION = "0.3.0-dev.3";
+const APP_VERSION = "0.3.0-dev.4";
 const RESTART_HELP = "In the Codespaces terminal press Ctrl+C, then run: bash scripts/start.sh";
 
 const app = document.getElementById("app");
@@ -73,6 +73,10 @@ async function checkServerVersion() {
     if (h.version !== APP_VERSION) showOutdatedBanner(h.version);
   } catch { /* connection problems are shown elsewhere */ }
 }
+
+// Screens load their data asynchronously. If the user switches screens before a slow load
+// finishes, the old screen must not draw over the new one.
+function stale(hashAtStart) { return location.hash !== hashAtStart; }
 
 function setConn(ok) {
   const el = document.getElementById("conn");
@@ -454,37 +458,54 @@ async function beginUpload(projectId, kind, file) {
 
 // ------------------------------------------------------------------- views
 
+const FILTER_KEY = "clipper-project-filter";
+function getProjectFilter() { try { return sessionStorage.getItem(FILTER_KEY) || "all"; } catch { return "all"; } }
+function setProjectFilter(v) { try { sessionStorage.setItem(FILTER_KEY, v); } catch { /* ignore */ } }
+
 async function renderList() {
+  const here = location.hash;
   app.innerHTML = `<p class="muted center pad">Loading projects…</p>`;
   let data, storage;
   try {
     [data, storage] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/storage")]);
+    if (stale(here)) return;
   } catch (e) {
+    if (stale(here)) return;
     app.innerHTML = `<div class="notice err">${esc(e.message)}</div>
       <p style="margin-top:12px"><button class="btn" onclick="route()">Try again</button></p>`;
     return;
   }
-  const projects = data.projects;
+  const all = data.projects;
+  const campaigns = data.campaigns || [];
+  let filter = getProjectFilter();
+  if (filter !== "all" && filter !== "unassigned" && !campaigns.some((c) => c.id === filter)) filter = "all";
+  const count = (f) => all.filter((p) => (f === "unassigned" ? !p.campaign_id : p.campaign_id === f)).length;
+  const projects = filter === "all" ? all : all.filter((p) => (filter === "unassigned" ? !p.campaign_id : p.campaign_id === filter));
+  const newHref = filter !== "all" && filter !== "unassigned" ? `#/new/${filter}` : "#/new";
   const usedPct = storage.disk_total ? (1 - storage.disk_free / storage.disk_total) * 100 : 0;
   const lowSpace = storage.disk_free < 3 * 1024 ** 3;
+  const chip = (value, label, n) => `<button type="button" class="fchip" data-filter="${esc(value)}" aria-pressed="${filter === value}">${esc(label)}${n == null ? "" : ` <span class="n">${n}</span>`}</button>`;
   app.innerHTML = `
     <div class="row spread">
       <h1>Projects</h1>
-      <a class="btn primary" href="#/new">+ New</a>
+      <a class="btn primary" href="${newHref}">+ New</a>
     </div>
+    ${all.length ? `<div class="filters" role="group" aria-label="Show projects from">
+      ${chip("all", "All", all.length)}${chip("unassigned", "Unassigned", count("unassigned"))}
+      ${campaigns.map((c) => chip(c.id, c.name, count(c.id))).join("")}
+    </div>` : ""}
     ${projects.length === 0 ? `
       <div class="card center">
-        <h2>No projects yet</h2>
-        <p class="muted">A project holds one video (about 20 minutes) and its campaign brief.</p>
-        <a class="btn primary block" href="#/new">Create your first project</a>
+        <h2>${all.length ? "Nothing here" : "No projects yet"}</h2>
+        <p class="muted">A project holds one source video (about 20 minutes) for one campaign.</p>
+        <a class="btn primary block" href="${newHref}">Create a project</a>
       </div>` : projects.map((p) => `
       <a class="card project" href="#/p/${esc(p.id)}">
         <div class="name">${esc(p.name)}</div>
         <div class="small muted">${esc(p.content_type_label)} · ${esc(fmtDate(p.created_at))}</div>
         <div class="badges">
+          ${p.campaign_id ? `<span class="badge">${esc(p.campaign_name || "Campaign")}</span>` : `<span class="badge warn">Unassigned</span>`}
           <span class="badge ${p.has_video ? "ok" : "warn"}">${p.has_video ? "✓ Video" : "No video"}</span>
-          <span class="badge ${p.has_brief ? "ok" : "warn"}">${p.has_brief ? "✓ Brief" : "No brief"}</span>
-          ${p.ready ? `<span class="badge ok">Ready</span>` : ""}
           ${p.youtube_reference ? `<span class="badge">YouTube link</span>` : ""}
         </div>
       </a>`).join("")}
@@ -499,6 +520,10 @@ async function renderList() {
       <p class="small muted" style="margin:0">Your projects use ${fmtBytes(storage.app_used)}. Each 20-minute video needs about 1–4 GB.
         ${lowSpace ? "Space is low: delete old projects before uploading another video." : ""}</p>
     </div>`;
+  app.querySelectorAll("[data-filter]").forEach((b) => b.addEventListener("click", () => {
+    setProjectFilter(b.dataset.filter);
+    renderList();
+  }));
 }
 
 function contentTypeChips(selected) {
@@ -509,10 +534,28 @@ function contentTypeChips(selected) {
   </div>`;
 }
 
-function renderNew() {
+async function renderNew(presetCampaign) {
+  app.innerHTML = `<p class="muted center pad">Loading…</p>`;
+  let campaigns = [];
+  const here = location.hash;
+  try { campaigns = (await api("GET", "/api/campaigns")).campaigns; } catch { /* still allow Unassigned */ }
+  if (stale(here)) return;  // the user has moved to another screen meanwhile
+  const preset = campaigns.find((c) => c.id === presetCampaign);
+  const startType = preset && CONTENT_TYPES[preset.category] ? preset.category : "general";
   app.innerHTML = `
+    <p style="margin:0 0 4px"><a href="${preset ? `#/c/${esc(preset.id)}` : "#/"}" class="small">‹ ${preset ? esc(preset.name) : "Projects"}</a></p>
     <h1>New project</h1>
     <form id="new-form" class="card stack">
+      <div>
+        <label class="field" for="campaign">Campaign</label>
+        <select id="campaign" name="campaign_id" required>
+          <option value="" disabled${preset ? "" : " selected"}>Choose a campaign…</option>
+          ${campaigns.map((c) => `<option value="${esc(c.id)}" data-category="${esc(c.category)}"${preset && preset.id === c.id ? " selected" : ""}>${esc(c.name)}</option>`).join("")}
+          <option value="none">No campaign yet (Unassigned)</option>
+        </select>
+        <p class="small muted" style="margin:6px 0 0">The project follows this campaign's rules only.
+          ${campaigns.length ? "" : `No campaigns yet: <a href="#/campaigns/new">create one</a>.`}</p>
+      </div>
       <div>
         <label class="field" for="name">Project name</label>
         <input id="name" name="name" type="text" maxlength="120" required
@@ -520,24 +563,34 @@ function renderNew() {
       </div>
       <div>
         <span class="field" style="display:block;font-weight:600;margin-bottom:6px">Content type</span>
-        ${contentTypeChips("general")}
+        ${contentTypeChips(startType)}
       </div>
       <div>
-        <label class="field" for="brief">Campaign brief (optional now)</label>
+        <label class="field" for="brief">Project notes (optional)</label>
         <textarea id="brief" name="brief_text" maxlength="50000"
-                  placeholder="Paste the campaign rules here. You can also attach a PDF or screenshot on the next screen."></textarea>
+                  placeholder="Anything specific to this video. The campaign's brief and rules are on the campaign page."></textarea>
       </div>
       <button class="btn primary block" type="submit">Create project</button>
     </form>`;
   const form = document.getElementById("new-form");
+  const select = document.getElementById("campaign");
+  select.addEventListener("change", () => {
+    const cat = select.selectedOptions[0] && select.selectedOptions[0].dataset.category;
+    if (cat && CONTENT_TYPES[cat]) {
+      const radio = form.querySelector(`input[name="content_type"][value="${cat}"]`);
+      if (radio) radio.checked = true;
+    }
+  });
   form.addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (!select.value) { toast("Choose a campaign, or “No campaign yet”.", true); select.focus(); return; }
     const btn = form.querySelector("button[type=submit]");
     btn.disabled = true;
     const fd = new FormData(form);
     try {
       const p = await api("POST", "/api/projects", {
         name: fd.get("name"), content_type: fd.get("content_type"), brief_text: fd.get("brief_text"),
+        campaign_id: select.value === "none" ? null : select.value,
       });
       location.hash = `#/p/${p.id}`;
     } catch (err) {
@@ -547,11 +600,18 @@ function renderNew() {
   });
 }
 
+let projectCampaigns = [];
 async function loadProject(id) {
+  const here = location.hash;
   app.innerHTML = `<p class="muted center pad">Loading…</p>`;
   try {
-    renderProject(await api("GET", `/api/projects/${id}`));
+    const [p, list] = await Promise.all([api("GET", `/api/projects/${id}`),
+      api("GET", "/api/campaigns").catch(() => ({ campaigns: [] }))]);
+    if (stale(here)) return;
+    projectCampaigns = list.campaigns || [];
+    renderProject(p);
   } catch (e) {
+    if (stale(here)) return;
     app.innerHTML = `<div class="notice err">${esc(e.message)}</div>
       <p style="margin-top:12px"><a class="btn" href="#/">Back to projects</a></p>`;
   }
@@ -563,6 +623,8 @@ function renderProject(p) {
   app.innerHTML = `
     <p style="margin:0 0 4px"><a href="#/" class="small">‹ All projects</a></p>
     <h1 id="title" style="overflow-wrap:anywhere">${esc(p.name)}</h1>
+
+    ${campaignCardHtml(p)}
 
     <section class="card stack">
       <div>
@@ -576,20 +638,24 @@ function renderProject(p) {
     </section>
 
     ${sourceSectionHtml(p)}
+    ${sourcePickerHtml(p)}
 
     <section class="card stack">
       <div>
         <div class="step-label">Step 2</div>
-        <h2>Campaign brief</h2>
-        <p class="small muted">Paste the rules as text, attach the brief (PDF, screenshot or text file), or both.</p>
+        <h2>Project notes</h2>
+        <p class="small muted">Extra notes for this video only.${p.campaign
+          ? ` The campaign's brief and rules are on <a href="#/c/${esc(p.campaign.id)}">${esc(p.campaign.name)}</a>.`
+          : " Choose a campaign above to use its brief and rules."}</p>
       </div>
       <div>
-        <label class="field" for="brief-text">Brief text</label>
-        <textarea id="brief-text" maxlength="50000" placeholder="Paste campaign rules, required hashtags, banned words…">${esc(p.brief_text)}</textarea>
+        <label class="field" for="brief-text">Notes</label>
+        <textarea id="brief-text" maxlength="50000" placeholder="Anything specific to this video…">${esc(p.brief_text)}</textarea>
         <div class="row" style="margin-top:8px">
-          <button class="btn small" id="save-brief">Save text</button>
+          <button class="btn small" id="save-brief">Save notes</button>
           <span class="small muted" id="brief-saved"></span>
         </div>
+        ${p.campaign && (p.brief_text || "").trim() ? `<button type="button" class="btn small" id="copy-notes" style="margin-top:8px">Copy notes into the campaign brief</button>` : ""}
       </div>
       ${p.brief_file ? `
         <div class="file-pill">
@@ -602,20 +668,16 @@ function renderProject(p) {
         </div>` : ""}
       ${bUp ? uploadPanelHtml(bUp) : `
         <label class="btn block">
-          ${p.brief_file ? "Replace brief file" : "Attach brief file"}
+          ${p.brief_file ? "Replace notes file" : "Attach a notes file (PDF, image or text)"}
           <input type="file" accept="${BRIEF_ACCEPT}" class="visually-hidden" data-pick="brief">
         </label>`}
     </section>
 
-    <section class="card">
-      <div class="step-label">Status</div>
-      <ul class="checklist">
-        <li class="${p.has_video ? "done" : "todo"}"><span class="mark">${p.has_video ? "✓" : "○"}</span>Source video added</li>
-        <li class="${p.has_brief ? "done" : "todo"}"><span class="mark">${p.has_brief ? "✓" : "○"}</span>Campaign brief added</li>
-        <li class="todo"><span class="mark">○</span><span>Find 5 moments <span class="muted small">(coming in a later phase)</span></span></li>
-      </ul>
-      ${p.ready ? `<p class="small muted" style="margin:10px 0 0">Everything Phase 1 needs is here. Analysis and clip-making come in the next phases.</p>` : ""}
-    </section>
+    ${captionsHtml(p)}
+
+    ${statusHtml(p)}
+
+    ${performanceHtml(p)}
 
     <button class="btn danger block" id="delete">Delete project</button>`;
 
@@ -680,6 +742,7 @@ function renderProject(p) {
   });
 
   bindSource(p);
+  bindProjectCampaign(p);
   mountUploads(app);
 }
 
@@ -701,7 +764,7 @@ function videoHtml(p) {
     ? `${esc(v.source_label)} · permission confirmed ${esc(fmtDate(v.source.permission_confirmed_at))}` : "";
   return `
     <video id="player" controls playsinline preload="metadata" src="/api/projects/${esc(p.id)}/video?t=${Math.round(v.uploaded_at * 1000)}"></video>
-    <div class="small muted" id="video-info">${esc(v.original_name)} · ${fmtBytes(v.size)} · ${d ? fmtDuration(d) : "length shown after you play it"}</div>
+    <div class="small muted" id="video-info">${esc(videoInfoText(v))}</div>
     ${src ? `<div class="small muted" style="margin-top:2px">${src}</div>` : ""}
     ${durWarn ? `<div class="notice warn">This video is ${fmtDuration(d)} long. The clip finder is tuned for videos of about 20 minutes.</div>` : ""}`;
 }
@@ -1036,18 +1099,30 @@ function bindSource(p) {
     watchImport(p.id, p.active_import.id);
   }
 
-  // The phone reads an imported video's length and saves it.
+  // The phone reads the source video's length and size (width × height) and saves them.
   const player = document.getElementById("player");
-  if (player && p.video && !p.video.duration_seconds) {
+  if (player && p.video && (!p.video.duration_seconds || !p.video.width)) {
     player.addEventListener("loadedmetadata", async () => {
-      if (!isFinite(player.duration) || player.duration <= 0) return;
+      const patch = {};
+      if (!p.video.duration_seconds && isFinite(player.duration) && player.duration > 0) patch.video_duration_seconds = player.duration;
+      if (!p.video.width && player.videoWidth > 0 && player.videoHeight > 0) {
+        patch.video_width = player.videoWidth;
+        patch.video_height = player.videoHeight;
+      }
+      if (!Object.keys(patch).length) return;
       try {
-        const np = await api("PATCH", `/api/projects/${p.id}`, { video_duration_seconds: player.duration });
+        const np = await api("PATCH", `/api/projects/${p.id}`, patch);
+        p.video = np.video;
         const info = document.getElementById("video-info");
-        if (info) info.textContent = `${np.video.original_name} · ${fmtBytes(np.video.size)} · ${fmtDuration(np.video.duration_seconds)}`;
+        if (info) info.textContent = videoInfoText(np.video);
       } catch { /* not important */ }
     }, { once: true });
   }
+}
+
+function videoInfoText(v) {
+  const size = v.width ? ` · ${v.width}×${v.height} source` : "";
+  return `${v.original_name} · ${fmtBytes(v.size)} · ${v.duration_seconds ? fmtDuration(v.duration_seconds) : "length shown after you play it"}${size}`;
 }
 
 // ------------------------------------------------------------------ router
@@ -1073,6 +1148,7 @@ function route() {
   if (h === "#/settings/guidelines") return renderGuidelinesPage();
   if (h === "#/trash") return renderTrash();
   if (h === "#/new") return renderNew();
+  if ((m = h.match(/^#\/new\/([a-f0-9]{16})$/))) return renderNew(m[1]);
   if ((m = h.match(/^#\/p\/([a-f0-9]{16})$/))) return loadProject(m[1]);
   return renderList();
 }

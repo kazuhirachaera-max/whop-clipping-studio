@@ -94,6 +94,10 @@ SOURCE_LABELS = {
 }
 
 _ID_RE = re.compile(r"^[a-f0-9]{16}$")
+MAX_CAPTION_LEN = 5000
+MAX_POSTS = 100
+POST_PLATFORMS = ("tiktok", "instagram", "youtube", "x", "facebook", "snapchat")
+POST_NUMBERS = ("views", "likes", "comments", "shares", "saves", "followers", "reach")
 MAX_NAME_LEN = 120
 MAX_BRIEF_TEXT_LEN = 50_000
 
@@ -293,12 +297,93 @@ class Store:
     def get_project(self, project_id: str) -> dict:
         return self._public(self._load(project_id))
 
+    @staticmethod
+    def _clean_captions(value) -> dict:
+        if not isinstance(value, dict) or set(value) - set(CAPTION_PLATFORMS):
+            raise StoreError(400, "Caption drafts must be text for TikTok, Instagram and YouTube.")
+        out = {}
+        for k in CAPTION_PLATFORMS:
+            text = value.get(k, "")
+            if not isinstance(text, str):
+                raise StoreError(400, "Caption drafts must be text.")
+            text = text.replace("\r\n", "\n").replace("\x00", "")
+            if len(text) > MAX_CAPTION_LEN:
+                raise StoreError(400, f"Caption drafts must be {MAX_CAPTION_LEN} characters or fewer.")
+            out[k] = text
+        return out
+
+    @staticmethod
+    def _clean_performance(entries) -> list:
+        """Post statistics typed in by the user after posting. Nothing is fetched or posted."""
+        import datetime as _dt
+        if not isinstance(entries, list) or len(entries) > MAX_POSTS:
+            raise StoreError(400, f"Post stats must be a list of at most {MAX_POSTS} posts.")
+        out = []
+        allowed = {"id", "platform", "post_url", "posted_at", "audience_tier_confirmed", "note", *POST_NUMBERS}
+        for i, e in enumerate(entries):
+            where = f"Post {i + 1}"
+            if not isinstance(e, dict) or set(e) - allowed:
+                raise StoreError(400, f"{where}: unknown field.")
+            if e.get("platform") not in POST_PLATFORMS:
+                raise StoreError(400, f"{where}: choose a platform.")
+            url = str(e.get("post_url") or "").strip()
+            if url and (len(url) > 2048 or not re.match(r"^https?://[^\s]+$", url)):
+                raise StoreError(400, f"{where}: the post link must start with https://")
+            date = e.get("posted_at") or None
+            if date is not None:
+                try:
+                    date = _dt.date.fromisoformat(str(date)).isoformat()
+                except ValueError:
+                    raise StoreError(400, f"{where}: the date must look like 2026-12-31.")
+            nums = {}
+            for k in POST_NUMBERS:
+                v = e.get(k)
+                if v in (None, ""):
+                    nums[k] = None
+                    continue
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or v != int(v) or not 0 <= v <= 10**12:
+                    raise StoreError(400, f"{where}: {k} must be a whole number of 0 or more.")
+                nums[k] = int(v)
+            tier = e.get("audience_tier_confirmed", False)
+            if not isinstance(tier, bool):
+                raise StoreError(400, f"{where}: audience tier confirmation must be yes or no.")
+            pid = e.get("id") or _new_id()
+            if not valid_id(pid):
+                raise StoreError(400, f"{where}: invalid id.")
+            note = str(e.get("note") or "").strip()[:300]
+            out.append({"id": pid, "platform": e["platform"], "post_url": url, "posted_at": date,
+                        **nums, "audience_tier_confirmed": tier, "note": note})
+        return out
+
     def update_project(self, project_id: str, fields: dict) -> dict:
-        duration = fields.pop("video_duration_seconds", None) if isinstance(fields, dict) else None
+        fields = dict(fields) if isinstance(fields, dict) else {}
+        duration = fields.pop("video_duration_seconds", None)
+        width = fields.pop("video_width", None)
+        height = fields.pop("video_height", None)
+        captions = self._clean_captions(fields.pop("caption_drafts")) if "caption_drafts" in fields else None
+        posts = self._clean_performance(fields.pop("performance")) if "performance" in fields else None
+        has_source = "campaign_source_id" in fields
+        source_id = fields.pop("campaign_source_id", None)
+        if has_source and source_id not in (None, "other") and not valid_id(source_id):
+            raise StoreError(400, "Invalid campaign source.")
         clean = self._clean_fields(fields, partial=True)
         with self._lock:
             project = self._load(project_id)
             project.update(clean)
+            if captions is not None:
+                project["caption_drafts"] = captions
+            if posts is not None:
+                project["performance"] = posts
+            if has_source:
+                project["campaign_source_id"] = source_id
+            if width is not None or height is not None:
+                # The phone reads the SOURCE video's size; it says nothing about final clips.
+                ok = all(isinstance(v, int) and not isinstance(v, bool) and 16 <= v <= 16384
+                         for v in (width, height))
+                if not ok or not project.get("video"):
+                    raise StoreError(400, "Invalid video size.")
+                project["video"]["width"] = width
+                project["video"]["height"] = height
             if duration is not None:
                 # The phone reads the length of an imported video and reports it back.
                 try:

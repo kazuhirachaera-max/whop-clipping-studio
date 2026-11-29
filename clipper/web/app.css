@@ -662,3 +662,52 @@ code {
 .pos-grid .wide { grid-column: 1 / -1; }
 .pos-grid [aria-checked="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 .slider input[type="range"] { width: 100%; accent-color: var(--accent); min-height: 32px; }
+
+/* ---- Milestone 4: projects linked to campaigns ---- */
+
+.filters {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 2px 0 12px;
+  margin: 0 0 4px;
+  scrollbar-width: none;
+}
+.filters::-webkit-scrollbar { display: none; }
+.fchip {
+  flex: none;
+  appearance: none;
+  min-height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 70vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.fchip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+.fchip .n { opacity: 0.75; font-weight: 500; }
+.tabs.three { grid-template-columns: repeat(3, 1fr); }
+ul.hints { margin: 0; padding-left: 18px; font-size: 14px; }
+ul.hints li + li { margin-top: 2px; }
+.post {
+  display: grid;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg);
+}
+.post .btn { justify-self: start; }
+.pf { display: grid; gap: 4px; }
+.pf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.notice.ok { border-left: 4px solid var(--ok); }
+.lp-bg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+a.src:active { background: var(--surface-2); }
