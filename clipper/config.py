@@ -1,0 +1,31 @@
+"""Settings, read from environment variables so nothing needs editing in code."""
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+GB = 1024 ** 3
+MB = 1024 ** 2
+
+
+@dataclass(frozen=True)
+class Config:
+    data_dir: Path
+    host: str = "0.0.0.0"
+    port: int = 8000
+    max_video_bytes: int = 8 * GB
+    max_brief_bytes: int = 50 * MB
+    chunk_bytes: int = 4 * MB          # size the phone sends per request
+    max_chunk_bytes: int = 16 * MB     # hard cap the server accepts per request
+    disk_reserve_bytes: int = 500 * MB  # always leave this much disk free
+    stale_upload_hours: int = 48
+
+    @classmethod
+    def from_env(cls) -> "Config":
+        root = Path(__file__).resolve().parent.parent
+        return cls(
+            data_dir=Path(os.environ.get("CLIPPER_DATA_DIR", root / "data")).resolve(),
+            host=os.environ.get("CLIPPER_HOST", "0.0.0.0"),
+            port=int(os.environ.get("PORT", "8000")),
+            max_video_bytes=int(float(os.environ.get("CLIPPER_MAX_VIDEO_GB", "8")) * GB),
+        )

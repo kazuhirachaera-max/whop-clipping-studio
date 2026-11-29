@@ -1,0 +1,6 @@
+# Uploaded videos, briefs and work files — never commit these
+data/
+
+__pycache__/
+*.pyc
+.DS_Store

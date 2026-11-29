@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#111318" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Clipper">
+  <link rel="apple-touch-icon" href="/icon-180.png">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/app.css">
+  <title>Clipping Studio</title>
+</head>
+<body>
+  <header class="topbar">
+    <a href="#/" class="brand" aria-label="All projects">
+      <img src="/icon-180.png" alt="" width="28" height="28">
+      <span>Clipping Studio</span>
+    </a>
+    <span id="conn" class="conn" title="Server connection"></span>
+  </header>
+  <main id="app" aria-live="polite">
+    <p class="muted center pad">Loading…</p>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js"></script>
+</body>
+</html>
